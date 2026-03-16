@@ -393,6 +393,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   fpRegion.io.fromVecIQ.get <> vecRegion.io.vecIQOut.get
 
   vecRegion.io.diffVlRat.foreach(_ := ctrlBlock.io.diff_vl_rat.get)
+  intRegion.io.diffCommits.foreach(_ := ctrlBlock.io.diffCommits.get)
   vecRegion.io.fromVecExcpMod.get.r := vecExcpMod.o.toVPRF.r
   vecRegion.io.fromVecExcpMod.get.w := vecExcpMod.o.toVPRF.w
 
