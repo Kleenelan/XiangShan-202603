@@ -53,6 +53,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   val io: BpuIO = IO(new BpuIO)
 
+
   /* *** submodules *** */
   private val fallThrough = Module(new FallThroughPredictor)
   private val ubtb        = Module(new MicroBtb)
