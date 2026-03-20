@@ -56,12 +56,12 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     result(PhrHistoryLength - 1, 0)
   }
 
-  private def getOverridePhr(phrMeta: PhrMeta): UInt = {
+  private def getOverridePhr(phrMeta: PhrMeta, dupId: Int = 0): UInt = {
     // Pipeline constraint: BPU has 3 stages, so the max shift distance won't exceed 8 entries (4 * Shamt=2)
     val stageNum  = 4
     val ptr       = phrMeta.phrPtr
     val shiftNum  = distanceBetween(ptr, phrPtr)
-    val doublePhr = Cat(phrDup(0), phrDup(0))
+    val doublePhr = Cat(phrDup(dupId), phrDup(dupId))
     val shiftPhr  = (doublePhr >> Cat(shiftNum(log2Ceil(stageNum * Shamt) - 1, 1), 0.U(1.W)))(PhrHistoryLength - 1, 0)
     Cat(shiftPhr(PhrHistoryLength - 1, PathHashHighWidth), phrMeta.phrLowBits)
   }
@@ -166,8 +166,8 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     0.U(PhrHistoryLength.W),
     Seq(
       redirectData.valid -> getRedirectPhr(redirectData.phrMeta),
-      s3_override        -> getOverridePhr(s3_overrideData.phrMeta),
-      s1_valid           -> phrDup(0)
+      s3_override        -> getOverridePhr(s3_overrideData.phrMeta, 1),
+      s1_valid           -> phrDup(1)
     )
   )
   when(updateData.valid) {
@@ -276,7 +276,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     s0_foldedPhr := s3_foldedPhrReg
     when(s3_overrideData.taken) {
       s0_foldedPhr := s3_foldedPhrReg.update(
-        VecInit(getOverridePhr(s3_overrideData.phrMeta).asBools),
+        VecInit(getOverridePhr(s3_overrideData.phrMeta, 1).asBools),
         s3_overrideData.phrMeta.phrPtr,
         s3HashHigh,
         Shamt,
