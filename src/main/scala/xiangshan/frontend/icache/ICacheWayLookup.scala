@@ -22,20 +22,22 @@ import utility.CircularQueuePtr
 import utility.HasCircularQueuePtrHelper
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
-import utils.EnumUInt
 import xiangshan.frontend.ftq.BpuFlushInfo
 import xiangshan.frontend.ftq.FtqPtr
 
 class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     with ICacheMissUpdateHelper
-    with HasCircularQueuePtrHelper {
+    with HasCircularQueuePtrHelper
+    with ICacheDataHelper {
 
   class ICacheWayLookupIO(implicit p: Parameters) extends ICacheBundle {
-    val flush:        Bool                              = Input(Bool())
-    val flushFromBpu: BpuFlushInfo                      = Input(new BpuFlushInfo)
-    val read:         DecoupledIO[WayLookupBundle]      = DecoupledIO(new WayLookupBundle)
-    val write:        DecoupledIO[WayLookupWriteBundle] = Flipped(DecoupledIO(new WayLookupWriteBundle))
-    val update:       Valid[MissRespBundle]             = Flipped(ValidIO(new MissRespBundle))
+    val flush:        Bool         = Input(Bool())
+    val flushFromBpu: BpuFlushInfo = Input(new BpuFlushInfo)
+
+    val fromPrefetch: DecoupledIO[PrefetchToWayLookupBundle] = Flipped(Decoupled(new PrefetchToWayLookupBundle))
+    val toMainPipe:   DecoupledIO[WayLookupToMainPipeBundle] = Decoupled(new WayLookupToMainPipeBundle)
+
+    val update: Valid[MissRespBundle] = Flipped(ValidIO(new MissRespBundle))
 
     val perf: WayLookupPerfInfo = Output(new WayLookupPerfInfo)
   }
@@ -59,7 +61,15 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
   private val tailFtqIdx = RegInit(0.U.asTypeOf(new FtqPtr))
 
   private val empty = readPtr === writePtr
-  private val full  = (readPtr.value === writePtr.value) && (readPtr.flag ^ writePtr.flag)
+
+  private val numValidEntries = distanceBetween(writePtr, readPtr)
+  private val numFreeEntries  = WayLookupSize.U - numValidEntries
+  dontTouch(numValidEntries)
+  dontTouch(numFreeEntries)
+
+  private val twoPrefetchValid = io.fromPrefetch.bits.wayLookupBundles(1).valid
+  private val enqCnt           = Mux(twoPrefetchValid, 2.U, 1.U)
+  private val deqCnt           = Mux(io.toMainPipe.bits.req(1).valid, 2.U, 1.U)
 
   // NOTE: May be unportable, we have bp3 == pf2 now, and WayLookup is written in pf1,
   // so the tailing 0 (already bypassed to if1) or 1 (if1 stall, stored here) entries might be flushed by bp3,
@@ -73,28 +83,35 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     writePtr.flag  := false.B
   }.elsewhen(bpuS3FlushValid && !empty) {
     writePtr := bpuS3FlushPtr
-  }.elsewhen(io.write.fire) {
-    writePtr := writePtr + 1.U
+  }.elsewhen(io.fromPrefetch.fire) {
+    writePtr := writePtr + enqCnt
   }
 
   when(io.flush) {
     readPtr.value := 0.U
     readPtr.flag  := false.B
-  }.elsewhen(io.read.fire) {
-    readPtr := readPtr + 1.U
+  }.elsewhen(io.toMainPipe.fire) {
+    readPtr := readPtr + deqCnt
   }
 
   when(io.flush) {
     tailFtqIdx.value := 0.U
     tailFtqIdx.flag  := false.B
-  }.elsewhen(io.write.fire) {
-    tailFtqIdx := io.write.bits.ftqIdx
+  }.elsewhen(io.fromPrefetch.fire) {
+    tailFtqIdx := Mux(
+      twoPrefetchValid,
+      io.fromPrefetch.bits.wayLookupBundles(1).entry.ftqIdx,
+      io.fromPrefetch.bits.wayLookupBundles(0).entry.ftqIdx
+    )
   }
 
   // we can store only the first exception encountered, as exceptions must trigger a redirection (and thus a flush)
   private val exceptionEntry = RegInit(0.U.asTypeOf(Valid(new WayLookupExceptionEntry)))
   private val exceptionPtr   = RegInit(ICacheWayLookupPtr(false.B, 0.U))
-  private val exceptionHit   = exceptionPtr === readPtr && exceptionEntry.valid
+  private val exceptionHit = VecInit(
+    exceptionPtr === readPtr && exceptionEntry.valid,
+    exceptionPtr === readPtr + 1.U && exceptionEntry.valid
+  )
 
   when(io.flush || bpuS3FlushValid && exceptionPtr === bpuS3FlushPtr) {
     // When flushed by bp3
@@ -122,14 +139,71 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
 
   /* *** read *** */
   // if the entry is empty, but there is a valid write, we can bypass it to read port (maybe timing critical)
-  private val canBypass = empty && io.write.valid && !exceptionEntry.valid
-  private val canRead   = !empty && !updateStall
-  io.read.valid := canRead || canBypass
-  when(canBypass) {
-    io.read.bits := io.write.bits
+  private val canBypassOne =
+    empty && io.fromPrefetch.valid && !twoPrefetchValid && !exceptionEntry.valid // FIXME
+//  private val canBypassTwo =
+//    empty && io.fromPrefetch.valid && twoPrefetchValid && !exceptionEntry.valid  // FIXME
+  private val canRead = !empty && !updateStall
+  io.toMainPipe.valid := canRead || canBypassOne
+
+  // 2-fetch
+  private val firstReq  = Wire(new WayLookupFetchReq).fromWayLookupEntry(entries(readPtr.value))
+  private val secondReq = Wire(new WayLookupFetchReq).fromWayLookupEntry(entries((readPtr + 1.U).value))
+
+  private val isICacheDataSramReadConflict =
+    (0 until DataBanks).map { bankIdx =>
+      val (firstReqReadValid, firstReqReadSetIdx, firstReqReadWayMask) = {
+        val lineSel     = firstReq.lineSel(bankIdx)
+        val readValid   = firstReq.bankSel(lineSel)(bankIdx)
+        val readSetIdx  = firstReq.vSetIdx(lineSel)
+        val readWayMask = firstReq.wayMask(lineSel)
+        (readValid, readSetIdx, readWayMask)
+      }
+      val (secondReqReadValid, secondReqReadSetIdx, secondReqReadWayMask) = {
+        val lineSel     = secondReq.lineSel(bankIdx)
+        val readValid   = secondReq.bankSel(lineSel)(bankIdx)
+        val readSetIdx  = secondReq.vSetIdx(lineSel)
+        val readWayMask = secondReq.wayMask(lineSel)
+        (readValid, readSetIdx, readWayMask)
+      }
+
+      // single-port SRAM can read only one set
+      firstReqReadValid && secondReqReadValid &&
+      firstReqReadWayMask === secondReqReadWayMask &&
+      firstReqReadSetIdx =/= secondReqReadSetIdx
+    }.reduce(_ || _)
+
+//  private val twoFetchValid = numValidEntries >= 2.U &&
+//    (firstReq.size +& secondReq.size) <= FetchBlockSize.U &&
+//    !isICacheDataSramReadConflict &&
+//    firstReq.vPageNumber === secondReq.vPageNumber &&
+//    !firstReq.isUncache && !secondReq.isUncache &&
+//    !exceptionHit(0) && !exceptionHit(1)
+
+  private val twoFetchValid = false.B
+
+  io.toMainPipe.bits.req := 0.U.asTypeOf(io.toMainPipe.bits.req)
+  when(canBypassOne) {
+    io.toMainPipe.bits.req(0) := io.fromPrefetch.bits.wayLookupBundles(0)
+    io.toMainPipe.bits.req(1) := 0.U.asTypeOf(io.toMainPipe.bits.req(1))
   }.otherwise {
-    io.read.bits.entry          := entries(readPtr.value)
-    io.read.bits.exceptionEntry := Mux(exceptionHit, exceptionEntry.bits, 0.U.asTypeOf(new WayLookupExceptionEntry))
+    io.toMainPipe.bits.req(0).valid := true.B
+    io.toMainPipe.bits.req(0).entry := entries(readPtr.value)
+
+    io.toMainPipe.bits.req(1).valid := twoFetchValid
+    io.toMainPipe.bits.req(1).entry := entries((readPtr + 1.U).value)
+
+    io.toMainPipe.bits.req(0).exceptionEntry := Mux(
+      exceptionHit(0),
+      exceptionEntry.bits,
+      0.U.asTypeOf(new WayLookupExceptionEntry)
+    )
+
+    io.toMainPipe.bits.req(1).exceptionEntry := Mux(
+      exceptionHit(1),
+      exceptionEntry.bits,
+      0.U.asTypeOf(new WayLookupExceptionEntry)
+    )
   }
 
   /**
@@ -139,14 +213,18 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     */
   // stall write if there is an exceptions to save power (i.e. wait for flush)
   // this will stall the prefetch pipe
-  io.write.ready := !full && !exceptionEntry.valid
-  when(io.write.fire) {
-    entries(writePtr.value) := io.write.bits.entry
-    when(io.write.bits.itlbException.hasException) {
+  io.fromPrefetch.ready := numFreeEntries >= 2.U && !exceptionEntry.valid
+  when(io.fromPrefetch.fire) {
+    entries(writePtr.value) := io.fromPrefetch.bits.wayLookupBundles(0).entry
+    when(twoPrefetchValid) {
+      entries(writePtr.value + 1.U) := io.fromPrefetch.bits.wayLookupBundles(1).entry
+    }
+    when(io.fromPrefetch.bits.wayLookupBundles(0).itlbException.hasException) {
       exceptionEntry.valid := true.B
-      exceptionEntry.bits  := io.write.bits.exceptionEntry
+      exceptionEntry.bits  := io.fromPrefetch.bits.wayLookupBundles(0).exceptionEntry
       exceptionPtr         := writePtr
     }
+    // FIXME
   }
 
   /* *** perf *** */
@@ -162,8 +240,8 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     0,
     WayLookupSize
   )
-  XSPerfAccumulate("emptyHasBypass", empty && io.write.valid)
-  XSPerfAccumulate("emptyNoBypass", empty && !io.write.valid)
+  XSPerfAccumulate("emptyHasBypass", empty && io.fromPrefetch.valid)
+  XSPerfAccumulate("emptyNoBypass", empty && !io.fromPrefetch.valid)
   // exception stall cycles
   XSPerfAccumulate("waitingForExceptionRead", exceptionEntry.valid && !empty)
   XSPerfAccumulate("waitingForExceptionFlush", exceptionEntry.valid && empty)

@@ -39,7 +39,6 @@ import xiangshan.frontend.BpuPerfInfo
 import xiangshan.frontend.BpuToFtqIO
 import xiangshan.frontend.BpuTopDownInfo
 import xiangshan.frontend.ExceptionType
-import xiangshan.frontend.FetchRequestBundle
 import xiangshan.frontend.FrontendTopDownBundle
 import xiangshan.frontend.FtqToBpuIO
 import xiangshan.frontend.FtqToICacheIO
@@ -51,22 +50,28 @@ import xiangshan.frontend.bpu.BpuPredictionSource
 import xiangshan.frontend.bpu.BpuRedirectMeta
 import xiangshan.frontend.bpu.BpuResolveMeta
 import xiangshan.frontend.bpu.HalfAlignHelper
+import xiangshan.frontend.icache.ICacheCacheLineHelper
+import xiangshan.frontend.icache.ICacheToFtqIO
+import xiangshan.frontend.icache.PrefetchReqBundle
 
 class Ftq(implicit p: Parameters) extends FtqModule
     with HalfAlignHelper
     with HasPerfEvents
     with HasCircularQueuePtrHelper
     with IfuRedirectReceiver
-    with BackendRedirectReceiver {
+    with BackendRedirectReceiver
+    with TwoPrefetchHelper
+    with ICacheCacheLineHelper {
 
   class FtqIO extends FtqBundle {
     val fromBpu: BpuToFtqIO = Flipped(new BpuToFtqIO)
     val toBpu:   FtqToBpuIO = new FtqToBpuIO
 
     val fromIfu: IfuToFtqIO = Flipped(new IfuToFtqIO)
-    val toIfu:   FtqToIfuIO = new FtqToIfuIO
+    val toIfu:   FtqToIfuIO = new FtqToIfuIO // TODO
 
-    val toICache: FtqToICacheIO = new FtqToICacheIO
+    val fromICache: ICacheToFtqIO = Flipped(new ICacheToFtqIO)
+    val toICache:   FtqToICacheIO = new FtqToICacheIO
 
     val fromBackend: CtrlToFtqIO = Flipped(new CtrlToFtqIO)
     val toBackend:   FtqToCtrlIO = new FtqToCtrlIO
@@ -84,11 +89,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // and commitPtr points to the entry to be committed by backend.
   private val bpuPtr    = RegInit(FtqPtrVec())
   private val pfPtr     = RegInit(FtqPtrVec(2))
-  private val ifuPtr    = RegInit(FtqPtrVec(3))
   private val ifuWbPtr  = RegInit(FtqPtrVec())
   private val commitPtr = RegInit(FtqPtrVec(2))
 
-  XSError(bpuPtr < ifuPtr && !isFull(bpuPtr(0), ifuPtr(0)), "ifuPtr runs ahead of bpuPtr")
+//  XSError(bpuPtr < ifuPtr && !isFull(bpuPtr(0), ifuPtr(0)), "ifuPtr runs ahead of bpuPtr")
   // TODO: Reconsider this
 //  XSError(bpuPtr < pfPtr && !isFull(bpuPtr(0), pfPtr(0)), "pfPtr runs ahead of bpuPtr")
 //  XSError(ifuWbPtr < commitPtr && !isFull(ifuWbPtr(0), commitPtr(0)), "ifuWbPtr runs ahead of commitPtr")
@@ -151,7 +155,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // We limit the distance between BP and IF and stall counts of BP train so that branch update can be written back to
   // BPU
   io.fromBpu.prediction.ready := distanceBetween(bpuPtr(0), commitPtr(0)) < FtqSize.U &&
-    distanceBetween(bpuPtr(0), ifuPtr(0)) < BpRunAheadDistance.U &&
     bpTrainStallCnt < BpTrainStallLimit.U
   io.fromBpu.meta.ready := true.B
 
@@ -198,11 +201,9 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // Interaction with ICache and IFU
   // --------------------------------------------------------------------------------
 
-  when(io.toICache.prefetchReq.fire) {
-    pfPtr := pfPtr + 1.U
-  }
-  when(io.toIfu.req.fire) {
-    ifuPtr := ifuPtr + 1.U
+  when(io.toICache.toPrefetch.req.fire) {
+    val twoPrefetchValid = io.toICache.toPrefetch.req.bits(1).twoPrefetchCase.valid
+    pfPtr := Mux(twoPrefetchValid, pfPtr + 2.U, pfPtr + 1.U)
   }
 
   // TODO: wait for Ifu/ICache to remove bpu s2 flush
@@ -219,71 +220,88 @@ class Ftq(implicit p: Parameters) extends FtqModule
       when(pfPtr >= ftqIdx) {
         pfPtr := ftqIdx
       }
-      when(ifuPtr >= ftqIdx) {
-        ifuPtr := ftqIdx
-      }
     }
   }
 
+  // --------------------------------------------------------------------------------
+  // 2-prefetch
+  // --------------------------------------------------------------------------------
+
+  private val firstReq  = Wire(new FtqPrefetchReq)
+  private val secondReq = Wire(new FtqPrefetchReq)
+
+  firstReq.fromFtqEntry(entryQueue(pfPtr(0).value))
+  secondReq.fromFtqEntry(entryQueue(pfPtr(1).value))
+
+  private val twoPrefetchCase = TwoPrefetchCase(firstReq, secondReq)
+
+  private val isInSamePage = firstReq.vPageNumber === secondReq.vPageNumber
+
+//  private val twoPrefetchValid = !twoPrefetchCase.isNone && distanceBetween(bpuPtr(0), pfPtr(0)) >= 3.U &&
+//    isInSamePage && backendExceptionPtr =/= pfPtr(0) && backendExceptionPtr =/= pfPtr(1) // TODO
+  private val twoPrefetchValid = false.B
+
+//  private val twoPrefetchValidReg = RegEnable(twoPrefetchValid, io.toICache.toPrefetch.req.fire)
+//
+//  private val lastSentFetchBlockPageNumberValid = RegInit(false.B)
+//  private val lastSentFetchBlockPageNumber      = Reg(UInt((VAddrBits - PageOffsetWidth).W))
+//  when(redirect.valid) {
+//    lastSentFetchBlockPageNumberValid := false.B
+//  }.elsewhen(io.toICache.toPrefetch.req.fire) {
+//    lastSentFetchBlockPageNumberValid := true.B
+//    lastSentFetchBlockPageNumber      := Mux(twoPrefetchValid, secondReq.vPageNumber, firstReq.vPageNumber)
+//  }
+
+  private val prefetchReq = Wire(Vec(MaxPrefetchReqNum, new PrefetchReqBundle))
+
+  when(redirectNext.valid) {
+    val redirectTarget       = PrunedAddrInit(redirectNext.bits.target)
+    val newestTakenCfiOffset = io.fromBpu.prediction.bits.takenCfiOffset.bits
+    prefetchReq(0).startVAddr     := redirectTarget
+    prefetchReq(0).nextLineVAddr  := redirectTarget + (CacheLineSize / 8).U
+    prefetchReq(0).takenCfiOffset := newestTakenCfiOffset
+    prefetchReq(0).isCrossLine    := isCrossLine(redirectTarget, newestTakenCfiOffset)
+  }.otherwise {
+    prefetchReq(0).startVAddr     := firstReq.startPc
+    prefetchReq(0).nextLineVAddr  := firstReq.nextLineVAddr
+    prefetchReq(0).takenCfiOffset := firstReq.takenCfiOffset.bits
+    prefetchReq(0).isCrossLine    := firstReq.isCrossLine
+  }
+  prefetchReq(0).ftqIdx           := pfPtr(0)
+  prefetchReq(0).backendException := Mux(backendExceptionPtr === pfPtr(0), backendException, ExceptionType.None)
+  prefetchReq(0).twoPrefetchCase  := TwoPrefetchCase.None
+  prefetchReq(0).isSoftPrefetch   := false.B
+
+  prefetchReq(1).startVAddr       := secondReq.startPc
+  prefetchReq(1).nextLineVAddr    := secondReq.nextLineVAddr
+  prefetchReq(1).takenCfiOffset   := secondReq.takenCfiOffset.bits
+  prefetchReq(1).isCrossLine      := secondReq.isCrossLine
+  prefetchReq(1).ftqIdx           := pfPtr(1)
+  prefetchReq(1).backendException := ExceptionType.None
+  prefetchReq(1).twoPrefetchCase  := Mux(twoPrefetchValid, twoPrefetchCase, TwoPrefetchCase.None)
+  prefetchReq(1).isSoftPrefetch   := false.B
+
   // FIXME: backend redirect delay should be more than ITLB csr delay
-  io.toICache.prefetchReq.valid := (bpuPtr(0) > pfPtr(0) || redirectNext.valid) && !redirect.valid
-  io.toICache.prefetchReq.bits.startVAddr := Mux(
-    redirectNext.valid,
-    PrunedAddrInit(redirectNext.bits.target),
-    entryQueue(pfPtr(0).value).startPc
-  )
-  io.toICache.prefetchReq.bits.nextCachelineVAddr :=
-    io.toICache.prefetchReq.bits.startVAddr + (CacheLineSize / 8).U
-  io.toICache.prefetchReq.bits.ftqIdx := pfPtr(0)
-  // we don't have takenCfiOffset after redirect
-  io.toICache.prefetchReq.bits.takenCfiOffset := Mux(
-    redirectNext.valid,
-    (FetchBlockInstNum - 1).U, // assume maximum fetch block size
-    entryQueue(pfPtr(0).value).takenCfiOffset.bits
-  )
-  io.toICache.prefetchReq.bits.backendException := Mux(
-    backendExceptionPtr === pfPtr(0),
-    backendException,
-    ExceptionType.None
-  )
+  io.toICache.toPrefetch.req.valid := (bpuPtr(0) > pfPtr(0) || redirectNext.valid) && !redirect.valid
+  io.toICache.toPrefetch.req.bits  := prefetchReq
 
-  private val ifuReqValid = bpuPtr(0) > ifuPtr(0) && !redirect.valid &&
-    distanceBetween(ifuPtr(0), commitPtr(0)) < (FtqSize - 1).U
+  io.toICache.toMainPipe.entries.zip(io.fromICache.fromMainPipe.readIdx).foreach { case (entry, readPtr) =>
+    entry := entryQueue(readPtr.value)
+  }
 
-  // TODO: consider BPU bypass
-  io.toICache.fetchReq.valid                   := ifuReqValid
-  io.toICache.fetchReq.bits.startVAddr         := entryQueue(ifuPtr(0).value).startPc
-  io.toICache.fetchReq.bits.nextCachelineVAddr := entryQueue(ifuPtr(0).value).startPc + (CacheLineSize / 8).U
-  io.toICache.fetchReq.bits.ftqIdx             := ifuPtr(0)
-  io.toICache.fetchReq.bits.takenCfiOffset     := entryQueue(ifuPtr(0).value).takenCfiOffset.bits
-  io.toICache.fetchReq.bits.isBackendException := backendException.hasException && backendExceptionPtr === ifuPtr(0)
-
-  io.toIfu.req.valid                    := ifuReqValid
-  io.toIfu.req.bits.fetch(0).valid      := ifuReqValid
-  io.toIfu.req.bits.fetch(0).startVAddr := entryQueue(ifuPtr(0).value).startPc
-  io.toIfu.req.bits.fetch(0).nextStartVAddr := MuxCase(
-    entryQueue(ifuPtr(1).value).startPc,
-    Seq(
-      (bpuPtr(0) === ifuPtr(0)) -> prediction.bits.target,
-      (bpuPtr(0) === ifuPtr(1)) -> prediction.bits.startPc
-    )
-  )
-  io.toIfu.req.bits.fetch(0).nextCachelineVAddr := io.toIfu.req.bits.fetch(0).startVAddr + (CacheLineSize / 8).U
-  io.toIfu.req.bits.fetch(0).ftqIdx             := ifuPtr(0)
-  io.toIfu.req.bits.fetch(0).takenCfiOffset     := entryQueue(ifuPtr(0).value).takenCfiOffset
-
-  io.toIfu.req.bits.fetch(1) := 0.U.asTypeOf(new FetchRequestBundle)
+//  private val fetchReqValid = pfPtr(0) > ifuPtr(0) && !redirect.valid &&
+//    distanceBetween(ifuPtr(0), commitPtr(0)) < (FtqSize - 1).U // TODO
 
   // toIFU topdown counters
   val topdown_stage = RegInit(0.U.asTypeOf(new FrontendTopDownBundle()))
   // only driven by clock, not valid-ready
-  topdown_stage                 := io.fromBpu.topdownReasons
-  io.toIfu.req.bits.topdownInfo := topdown_stage
+  topdown_stage        := io.fromBpu.topdownReasons
+  io.toIfu.topdownInfo := topdown_stage
   when(backendRedirect.valid) {
     // TODO: reasoning back to each BP component
     when(backendRedirect.bits.debugIsMemVio) {
-      topdown_stage.reasons(TopDownCounters.MemVioRedirectBubble.id)                 := true.B
-      io.toIfu.req.bits.topdownInfo.reasons(TopDownCounters.MemVioRedirectBubble.id) := true.B
+      topdown_stage.reasons(TopDownCounters.MemVioRedirectBubble.id)        := true.B
+      io.toIfu.topdownInfo.reasons(TopDownCounters.MemVioRedirectBubble.id) := true.B
     }
   }
 
@@ -307,7 +325,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
       redirect.bits.ftqIdx,
       redirect.bits.ftqIdx + 1.U
     )
-    Seq(bpuPtr, ifuPtr, pfPtr).foreach(_ := newEntryPtr)
+    Seq(bpuPtr, pfPtr).foreach(_ := newEntryPtr)
   }
 
   io.toIfu.redirect.valid := backendRedirect.valid
@@ -539,20 +557,20 @@ class Ftq(implicit p: Parameters) extends FtqModule
     0,
     FtqSize + 1
   )
-  XSPerfHistogram(
-    "distance_between_ifu_commit",
-    distanceBetween(ifuPtr(0), commitPtr(0)),
-    true.B,
-    0,
-    FtqSize + 1
-  )
-  XSPerfHistogram(
-    "distance_between_bpu_ifu",
-    distanceBetween(bpuPtr(0), ifuPtr(0)),
-    true.B,
-    0,
-    FtqSize + 1
-  )
+//  XSPerfHistogram(
+//    "distance_between_ifu_commit",
+//    distanceBetween(ifuPtr(0), commitPtr(0)),
+//    true.B,
+//    0,
+//    FtqSize + 1
+//  )
+//  XSPerfHistogram(
+//    "distance_between_bpu_ifu",
+//    distanceBetween(bpuPtr(0), ifuPtr(0)),
+//    true.B,
+//    0,
+//    FtqSize + 1
+//  )
   XSPerfAccumulate(
     "total_commits",
     commit

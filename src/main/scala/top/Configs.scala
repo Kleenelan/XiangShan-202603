@@ -104,11 +104,11 @@ class TLMinimalConfig(n: Int = 1) extends Config(
         RobSize = 48,
         RabSize = 96,
         frontendParameters = FrontendParameters(
-          FetchBlockSize = 32, // in bytes
+          FetchBlockSize = 64, // in bytes
           bpuParameters = BpuParameters(
             // FIXME: these are from V2 Ftb(Size=512, Way=2), may not correct
             mbtbParameters = MainBtbParameters(
-              // NumEntries = 512,
+               NumEntries = 512
               // NumWay = 2
             ),
             tageParameters = TageParameters(
@@ -116,8 +116,8 @@ class TLMinimalConfig(n: Int = 1) extends Config(
                 // Size, NumWays, HistoryLength
                 new TageTableInfo(1024, 2, 6),
                 new TageTableInfo(1024, 2, 9),
-                new TageTableInfo(1024, 2, 17),
-                new TageTableInfo(1024, 2, 31)
+//                new TageTableInfo(1024, 2, 17),
+//                new TageTableInfo(1024, 2, 31)
               ),
             ),
             utageParameters = MicroTageParameters(
@@ -136,7 +136,7 @@ class TLMinimalConfig(n: Int = 1) extends Config(
               TableInfos = Seq(
                 new IttageTableInfo(256, 4),
                 new IttageTableInfo(256, 8),
-                new IttageTableInfo(512, 16)
+//                new IttageTableInfo(512, 16)
               ),
               TagWidth = 7
             ),
@@ -146,7 +146,7 @@ class TLMinimalConfig(n: Int = 1) extends Config(
             ),
           ),
           ftqParameters = FtqParameters(
-            FtqSize = 8,
+            FtqSize = 32,
           ),
           icacheParameters = ICacheParameters( // default 64B blockBytes, 4way, 256set (64KB ICache)
             nSets = 64, // override to 64set in MinimalConfig (16KB ICache)

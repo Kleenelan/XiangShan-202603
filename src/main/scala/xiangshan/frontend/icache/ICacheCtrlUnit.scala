@@ -164,7 +164,7 @@ class ICacheCtrlUnit(implicit p: Parameters) extends LazyModule
     private val iState = RegInit(InjectFsmState.Idle)
 
     io.metaRead.req.valid             := iState === InjectFsmState.ReadMetaReq
-    io.metaRead.req.bits.isDoubleLine := false.B // we inject into first cacheline and ignore the rest port
+    io.metaRead.req.bits.readDoubleLine := false.B // we inject into first cacheline and ignore the rest port
     io.metaRead.req.bits.vSetIdx      := VecInit(Seq.fill(PortNumber)(iVSetIdx))
 
     io.metaWrite.req.valid := iState === InjectFsmState.WriteMeta

@@ -16,6 +16,7 @@
 package xiangshan.frontend.icache
 
 import chisel3._
+import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 
 class ICacheDataArray(implicit p: Parameters) extends ICacheModule with ICacheDataHelper {
@@ -32,26 +33,63 @@ class ICacheDataArray(implicit p: Parameters) extends ICacheModule with ICacheDa
   private val banks = Seq.tabulate(DataBanks)(i => Module(new ICacheDataBank(i)))
 
   /* *** read *** */
-  private val r0_valid  = io.read.req.valid
-  private val r0_setIdx = io.read.req.bits.vSetIdx
-  private val r0_bankSel =
-    getBankSel(io.read.req.bits.blkOffset, io.read.req.bits.blkEndOffset, io.read.req.bits.isDoubleLine)
-  private val r0_lineSel = getLineSel(io.read.req.bits.blkOffset)
-  private val r0_waymask = io.read.req.bits.waymask
+  private val r0_valid = io.read.req.valid
+  private val r0_req   = io.read.req.bits
 
-  io.read.req.ready := banks.map(_.io.read.req.ready).reduce(_ || _)
-  banks.zipWithIndex.foreach { case (b, i) =>
-    b.io.read.req.valid        := r0_valid && r0_bankSel(r0_lineSel(i))(i)
-    b.io.read.req.bits.setIdx  := r0_setIdx(r0_lineSel(i))
-    b.io.read.req.bits.waymask := r0_waymask(r0_lineSel(i))
+  io.read.req.ready := banks.map(_.io.read.req.ready).reduce(_ && _)
+
+  // Save req->(bank, way) ownership to route SRAM response back per-req in the next cycle.
+  private val r0_reqPerBankWayMask = Wire(Vec(MaxFetchReqNum, Vec(DataBanks, UInt(nWays.W))))
+
+  banks.zipWithIndex.foreach { case (bank, bankIdx) =>
+    val reqReadBankValid = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
+      val lineSel = r0_req(reqIdx).lineSel(bankIdx)
+      r0_req(reqIdx).valid && r0_req(reqIdx).bankSel(lineSel)(bankIdx)
+    })
+    val reqReadSetIdx = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
+      val lineSel = r0_req(reqIdx).lineSel(bankIdx)
+      r0_req(reqIdx).vSetIdx(lineSel)
+    })
+    val reqWayMask = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
+      val lineSel = r0_req(reqIdx).lineSel(bankIdx)
+      r0_req(reqIdx).waymask(lineSel)
+    })
+    val reqReadWayValid = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
+      Fill(nWays, reqReadBankValid(reqIdx)) & reqWayMask(reqIdx)
+    })
+
+    (0 until MaxFetchReqNum).foreach(reqIdx => r0_reqPerBankWayMask(reqIdx)(bankIdx) := reqReadWayValid(reqIdx))
+
+    val perWayReadValid  = Wire(Vec(nWays, Bool()))
+    val perWayReadSetIdx = Wire(Vec(nWays, UInt(idxBits.W)))
+
+    (0 until nWays).foreach { wayIdx =>
+      val reqSelOH = VecInit((0 until MaxFetchReqNum).map(reqIdx => reqReadWayValid(reqIdx)(wayIdx)))
+      perWayReadValid(wayIdx)  := reqSelOH.reduce(_ || _)
+      perWayReadSetIdx(wayIdx) := Mux1H(reqSelOH, reqReadSetIdx)
+
+      when(r0_valid) {
+        assert(PopCount(reqSelOH) <= 1.U, "one way cannot be selected by multiple reqs!")
+      }
+    }
+    bank.io.read.req.valid        := r0_valid && reqReadBankValid.reduce(_ || _)
+    bank.io.read.req.bits.setIdx  := perWayReadSetIdx
+    bank.io.read.req.bits.waymask := perWayReadValid.asUInt
   }
 
-  io.read.resp.datas := banks.map(_.io.read.resp.entry.data)
-  io.read.resp.codes := banks.map(_.io.read.resp.entry.code)
+  private val r1_reqPerBankWayMask = RegEnable(r0_reqPerBankWayMask, io.read.req.fire)
+
+  (0 until MaxFetchReqNum).foreach { reqIdx =>
+    (0 until DataBanks).foreach { bankIdx =>
+      val wayMask = r1_reqPerBankWayMask(reqIdx)(bankIdx)
+      io.read.resp(reqIdx).datas(bankIdx) := Mux1H(wayMask, banks(bankIdx).io.read.resp.entries.map(_.data))
+      io.read.resp(reqIdx).codes(bankIdx) := Mux1H(wayMask, banks(bankIdx).io.read.resp.entries.map(_.code))
+    }
+  }
 
   // TEST: force ECC to fail by setting parity codes to 0
   if (ForceDataEccFail) {
-    io.read.resp.codes.foreach(_ := 0.U)
+    io.read.resp.foreach(_.codes.foreach(_ := 0.U))
   }
 
   /* *** write *** */

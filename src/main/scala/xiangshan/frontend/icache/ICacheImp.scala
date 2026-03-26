@@ -36,19 +36,18 @@ import xiangshan.WfiReqBundle
 import xiangshan.cache.mmu.TlbRequestIO
 import xiangshan.frontend.FtqToICacheIO
 import xiangshan.frontend.ICacheToIfuIO
-import xiangshan.frontend.IfuToICacheIO
 
-class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParameters with HasPerfEvents {
+class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParameters {
   class ICacheIO(implicit p: Parameters) extends ICacheBundle {
     val hartId: UInt = Input(UInt(hartIdLen.W))
     // FTQ
     val fromFtq: FtqToICacheIO = Flipped(new FtqToICacheIO)
+    val toFtq:   ICacheToFtqIO = new ICacheToFtqIO
     // memblock
     val softPrefetchReq: Vec[Valid[SoftIfetchPrefetchBundle]] =
       Vec(backendParams.LduCnt, Flipped(Valid(new SoftIfetchPrefetchBundle)))
     // IFU
-    val toIfu:   ICacheToIfuIO = new ICacheToIfuIO
-    val fromIfu: IfuToICacheIO = Flipped(new IfuToICacheIO)
+    val toIfu: ICacheToIfuIO = new ICacheToIfuIO
     // PMP: magic number 2: mainPipe & prefetchPipe both need a Pmp check
     val pmp: Vec[PmpCheckBundle] = Vec(2, new PmpCheckBundle)
     // iTLB
@@ -167,17 +166,18 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
       0.U.asTypeOf(new SoftIfetchPrefetchBundle),
       io.softPrefetchReq.map(req => req.valid -> req.bits)
     ))
-  }.elsewhen(prefetcher.io.req.fire) {
+  }.elsewhen(prefetcher.io.fromFtq.req.fire) {
     softPrefetchValid := false.B
   }
-  // pass ftqPrefetch
-  private val ftqPrefetch = WireInit(0.U.asTypeOf(new PrefetchReqBundle))
-  ftqPrefetch.fromFtqPrefetch(io.fromFtq.prefetchReq.bits)
   // software prefetch has higher priority
-  prefetcher.io.req.valid                 := softPrefetchValid || io.fromFtq.prefetchReq.valid
-  prefetcher.io.req.bits                  := Mux(softPrefetchValid, softPrefetch, ftqPrefetch)
-  prefetcher.io.req.bits.backendException := io.fromFtq.prefetchReq.bits.backendException
-  io.fromFtq.prefetchReq.ready            := prefetcher.io.req.ready && !softPrefetchValid
+  prefetcher.io.fromFtq.req.valid := softPrefetchValid || io.fromFtq.toPrefetch.req.valid
+  prefetcher.io.fromFtq.req.bits  := io.fromFtq.toPrefetch.req.bits
+  prefetcher.io.fromFtq.req.bits(0) := Mux(
+    softPrefetchValid,
+    softPrefetch,
+    io.fromFtq.toPrefetch.req.bits(0)
+  )
+  io.fromFtq.toPrefetch.req.ready := prefetcher.io.fromFtq.req.ready && !softPrefetchValid
 
   missUnit.io.hartId := io.hartId
   missUnit.io.fencei := io.fencei
@@ -189,18 +189,19 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   missUnit.io.memGrant.bits  := DontCare
   missUnit.io.memGrant <> bus.d
 
-  mainPipe.io.flush        := io.fromFtq.redirectFlush
-  mainPipe.io.flushFromBpu := io.fromFtq.flushFromBpu
-  mainPipe.io.respStall    := io.fromIfu.stall
-  mainPipe.io.eccEnable    := eccEnable
-  mainPipe.io.hartId       := io.hartId
-  mainPipe.io.missResp     := missUnit.io.resp
-  mainPipe.io.req <> io.fromFtq.fetchReq
-  mainPipe.io.wayLookupRead <> wayLookup.io.read
+  mainPipe.io.flush    := io.fromFtq.redirectFlush
+  mainPipe.io.bpuFlush := io.fromFtq.flushFromBpu
+  mainPipe.io.eccEnable     := eccEnable
+  mainPipe.io.hartId        := io.hartId
+  mainPipe.io.missResp      := missUnit.io.resp
+  mainPipe.io.fromWayLookup <> wayLookup.io.toMainPipe
+  mainPipe.io.fromFtq       := io.fromFtq.toMainPipe
+
+  io.toFtq.fromMainPipe := mainPipe.io.toFtq
 
   wayLookup.io.flush        := io.fromFtq.redirectFlush
   wayLookup.io.flushFromBpu := io.fromFtq.flushFromBpu
-  wayLookup.io.write <> prefetcher.io.wayLookupWrite
+  wayLookup.io.fromPrefetch <> prefetcher.io.toWayLookup
   wayLookup.io.update := missUnit.io.resp
 
   replacer.io.touch <> mainPipe.io.replacerTouch
@@ -212,16 +213,13 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   io.itlb <> prefetcher.io.itlb
   io.itlbFlushPipe := prefetcher.io.itlbFlushPipe
 
-  // notify IFU that Icache pipeline is available
-  io.toIfu.fetchReady := mainPipe.io.req.ready
-
-  // send resp
-  io.toIfu.fetchResp <> mainPipe.io.resp
+  // send main-pipe fetch response to IFU
+  io.toIfu.fromMainPipe <> mainPipe.io.toIfu
 
   // perf
   io.toIfu.perf.hits         := mainPipe.io.perf.rawHits
-  io.toIfu.perf.isDoubleLine := mainPipe.io.resp.bits.doubleline
-  io.toIfu.perf.exception    := mainPipe.io.resp.bits.exception
+  io.toIfu.perf.isDoubleLine := mainPipe.io.toIfu.req.bits(0).isCrossLine // FIXME
+  io.toIfu.perf.exception    := mainPipe.io.toIfu.req.bits(0).exception   // FIXME
 
   // topdown perf
   // when mainPipe is handling a miss, it will create a bubble in Ifu pipe
@@ -249,20 +247,20 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
 
   XSPerfAccumulate(
     "softPrefetch_drop_not_ready",
-    io.softPrefetchReq.map(_.valid).reduce(_ || _) && softPrefetchValid && !prefetcher.io.req.fire
+    io.softPrefetchReq.map(_.valid).reduce(_ || _) && softPrefetchValid && !prefetcher.io.fromFtq.req.fire
   )
   XSPerfAccumulate("softPrefetch_drop_multi_req", PopCount(io.softPrefetchReq.map(_.valid)) > 1.U)
-  XSPerfAccumulate("softPrefetch_block_ftq", softPrefetchValid && io.fromFtq.prefetchReq.valid)
+  XSPerfAccumulate("softPrefetch_block_ftq", softPrefetchValid && io.fromFtq.toPrefetch.req.valid)
 
-  val perfEvents: Seq[(String, Bool)] = Seq(
-    (
-      "icache_miss_cnt",                                                   // count misses when:
-      mainPipe.io.resp.valid && (                                          // response is sent to Ifu, and
-        !mainPipe.io.perf.rawHits(0) ||                                    // port 0 miss, or
-          mainPipe.io.resp.bits.doubleline && !mainPipe.io.perf.rawHits(1) // port 1 is needed and miss
-      )
-    ),
-    ("icache_miss_penalty", mainPipe.io.perf.pendingMiss) // count penalty cycles when mainPipe is handling a miss
-  )
-  generatePerfEvent()
+//  val perfEvents: Seq[(String, Bool)] = Seq(
+//    (
+//      "icache_miss_cnt",                                                   // count misses when:
+//      mainPipe.io.resp.valid && (                                          // response is sent to Ifu, and
+//        !mainPipe.io.perf.rawHits(0) ||                                    // port 0 miss, or
+//          mainPipe.io.resp.bits.doubleline && !mainPipe.io.perf.rawHits(1) // port 1 is needed and miss
+//      )
+//    ),
+//    ("icache_miss_penalty", mainPipe.io.perf.pendingMiss) // count penalty cycles when mainPipe is handling a miss
+//  )
+//  generatePerfEvent()
 }

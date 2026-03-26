@@ -21,11 +21,11 @@ import org.chipsalliance.cde.config.Parameters
 import utils.EnumUInt
 import xiangshan.cache.mmu.Pbmt
 import xiangshan.frontend.ExceptionType
-import xiangshan.frontend.FetchRequestBundle
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.frontend.ibuffer.IBufPtr
+import xiangshan.frontend.icache.FetchReqBundle
 import xiangshan.frontend.icache.HasICacheParameters
 import xiangshan.frontend.icache.ICacheRespBundle
 
@@ -82,27 +82,21 @@ class FetchBlockInfo(implicit p: Parameters) extends IfuBundle {
     (byteOffset - instBytes.U)(FetchBlockInstOffsetWidth, instOffsetBits)
   }
 
-  def fromFtqRequest(ftqFetch: FetchRequestBundle, flush: Bool): FetchBlockInfo = {
-    val cfiOffset      = ftqFetch.takenCfiOffset.bits
-    val taken          = ftqFetch.takenCfiOffset.valid
+  def fromFetchReq(req: FetchReqBundle): FetchBlockInfo = {
+    val cfiOffset      = req.takenCfiOffset.bits
     val calcInstrRange = Fill(FetchBlockInstNum, 1.U(1.W)) >> (~cfiOffset).asUInt
     val calcFetchSize  = cfiOffset + 1.U(log2Ceil(FetchBlockInstNum + 1).W)
-    when(ftqFetch.valid && !taken && !flush) {
-      assert(
-        cfiOffset === getBasicBlockIdx(ftqFetch.nextStartVAddr, ftqFetch.startVAddr),
-        "when not taken, cfiOffset must match fetch block range."
-      )
-    }
-    ftqIdx         := ftqFetch.ftqIdx
+
+    ftqIdx         := req.ftqIdx
     predTakenIdx   := DontCare // It will be overwritten later with the required value.
     invalidTaken   := DontCare // It will be overwritten later with the required value.
     rawInstrEndVec := DontCare // It will be overwritten later with the required value.
-    doubleline     := ftqFetch.crossCacheline
-    takenCfiOffset := ftqFetch.takenCfiOffset
+    doubleline     := req.isCrossLine
+    takenCfiOffset := req.takenCfiOffset
     instrRange     := calcInstrRange
-    startVAddr     := ftqFetch.startVAddr
-    target         := ftqFetch.nextStartVAddr
-    pcHighPlus1    := ftqFetch.startVAddr(VAddrBits - 1, PcCutPoint) + 1.U
+    startVAddr     := req.startVAddr
+    target         := req.target
+    pcHighPlus1    := req.startVAddr(VAddrBits - 1, PcCutPoint) + 1.U
     fetchSize      := calcFetchSize
     this
   }
@@ -128,6 +122,17 @@ class ICacheMeta(implicit p: Parameters) extends IfuBundle with HasICacheParamet
     pAddr              := fromICache.pAddr
     gpAddr             := fromICache.gpAddr
     isForVSnonLeafPTE  := fromICache.isForVSnonLeafPTE
+    this
+  }
+
+  def fromFetchReq(req: FetchReqBundle): ICacheMeta = {
+    exception          := req.exception
+    pmpMmio            := req.pmpMmio
+    itlbPbmt           := req.itlbPbmt
+    isBackendException := req.isBackendException
+    pAddr              := req.pAddr
+    gpAddr             := req.gpAddr
+    isForVSnonLeafPTE  := req.isForVSnonLeafPTE
     this
   }
 }

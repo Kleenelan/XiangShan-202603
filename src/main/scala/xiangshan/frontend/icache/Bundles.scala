@@ -25,9 +25,9 @@ import xiangshan.backend.fu.PMPReqBundle
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.mmu.Pbmt
 import xiangshan.frontend.ExceptionType
-import xiangshan.frontend.FtqPrefetchRequest
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.frontend.ftq.TwoPrefetchCase
 
 /* ***
  * Naming:
@@ -128,8 +128,8 @@ class MetaFlushBundle(implicit p: Parameters) extends ICacheBundle {
 
 /* ***** Array read ***** */
 class ArrayReadReqBundle(implicit p: Parameters) extends ICacheBundle {
-  val vSetIdx:      Vec[UInt] = Vec(PortNumber, UInt(idxBits.W))
-  val isDoubleLine: Bool      = Bool()
+  val vSetIdx:        Vec[UInt] = Vec(PortNumber, UInt(idxBits.W))
+  val readDoubleLine: Bool      = Bool()
 }
 
 // ICachePrefetchPipe / ICacheCtrlUnit <-> ICacheMetaArray
@@ -144,17 +144,20 @@ class MetaReadBundle(implicit p: Parameters) extends ICacheBundle {
 
 // ICacheMainPipe -> ICacheDataArray
 class DataReadBundle(implicit p: Parameters) extends ICacheBundle {
-  class DataReadReqBundle(implicit p: Parameters) extends ArrayReadReqBundle {
-    val waymask:      Vec[UInt] = Vec(PortNumber, UInt(nWays.W))
-    val blkOffset:    UInt      = UInt(log2Ceil(blockBytes).W)
-    val blkEndOffset: UInt      = UInt(log2Ceil(blockBytes).W)
+  class DataReadReqBundle(implicit p: Parameters) extends ICacheBundle {
+    val valid:   Bool      = Bool()
+    val lineSel: Vec[Bool] = Vec(DataBanks, Bool())
+    val bankSel: Vec[UInt] = Vec(PortNumber, UInt(DataBanks.W))
+    val waymask: Vec[UInt] = Vec(PortNumber, UInt(nWays.W))
+    val vSetIdx: Vec[UInt] = Vec(PortNumber, UInt(idxBits.W))
   }
   class DataReadRespBundle(implicit p: Parameters) extends ICacheBundle {
     val datas: Vec[UInt] = Vec(DataBanks, UInt(ICacheDataBits.W))
     val codes: Vec[UInt] = Vec(DataBanks, UInt(DataEccBits.W))
   }
-  val req:  DecoupledIO[DataReadReqBundle] = DecoupledIO(new DataReadReqBundle)
-  val resp: DataReadRespBundle             = Input(new DataReadRespBundle)
+
+  val req:  DecoupledIO[Vec[DataReadReqBundle]] = DecoupledIO(Vec(MaxFetchReqNum, new DataReadReqBundle))
+  val resp: Vec[DataReadRespBundle]             = Input(Vec(MaxFetchReqNum, new DataReadRespBundle))
 }
 
 /* ***** Replacer ***** */
@@ -201,32 +204,56 @@ class ICacheRespBundle(implicit p: Parameters) extends ICacheBundle {
   val isForVSnonLeafPTE: Bool       = Bool()
 }
 
+class FetchReqBundle(implicit p: Parameters) extends ICacheBundle {
+  val valid:              Bool          = Bool()
+  val startVAddr:         PrunedAddr    = PrunedAddr(VAddrBits)
+  val target:             PrunedAddr    = PrunedAddr(VAddrBits)
+  val ftqIdx:             FtqPtr        = new FtqPtr
+  val takenCfiOffset:     Valid[UInt]   = Valid(UInt(CfiPositionWidth.W))
+  val isCrossLine:        Bool          = Bool()
+  val data:               UInt          = UInt(blockBits.W)
+  val maybeRvcMap:        UInt          = UInt(MaxInstNumPerBlock.W)
+  val pAddr:              PrunedAddr    = PrunedAddr(PAddrBits)
+  val exception:          ExceptionType = new ExceptionType
+  val pmpMmio:            Bool          = Bool()
+  val itlbPbmt:           UInt          = UInt(Pbmt.width.W)
+  val isBackendException: Bool          = Bool()
+  /* NOTE: GPAddrBits(=50bit) is not enough for gpAddr here, refer to PR#3795
+   * Sv48*4 only allows 50bit gpAddr, when software violates this requirement
+   * it needs to fill the mtval2 register with the full XLEN(=64bit) gpAddr,
+   * PAddrBitsMax(=56bit currently) is required for the frontend datapath due to the itlb ppn length limitation
+   * (cases 56<x<=64 are handled by the backend datapath)
+   */
+  val gpAddr:            PrunedAddr = PrunedAddr(PAddrBitsMax)
+  val isForVSnonLeafPTE: Bool       = Bool()
+}
+
+class MainPipeToIfuIO(implicit p: Parameters) extends ICacheBundle {
+  val req: DecoupledIO[Vec[FetchReqBundle]] = Decoupled(Vec(MaxFetchReqNum, new FetchReqBundle))
+}
+
 /* ***** PrefetchPipe ***** */
 class PrefetchReqBundle(implicit p: Parameters) extends ICacheBundle {
-  val startAddr:        PrunedAddr    = PrunedAddr(VAddrBits)
-  val nextlineStart:    PrunedAddr    = PrunedAddr(VAddrBits)
-  val crossCacheline:   Bool          = Bool()
-  val ftqIdx:           FtqPtr        = new FtqPtr
-  val backendException: ExceptionType = new ExceptionType
-  val isSoftPrefetch:   Bool          = Bool()
-
-  def fromFtqPrefetch(req: FtqPrefetchRequest): PrefetchReqBundle = {
-    this.startAddr        := req.startVAddr
-    this.nextlineStart    := req.nextCachelineVAddr
-    this.crossCacheline   := req.crossCacheline
-    this.ftqIdx           := req.ftqIdx
-    this.backendException := req.backendException
-    this.isSoftPrefetch   := false.B
-    this
-  }
+  val startVAddr:       PrunedAddr      = PrunedAddr(VAddrBits)
+  val nextLineVAddr:    PrunedAddr      = PrunedAddr(VAddrBits)
+  val takenCfiOffset:   UInt            = UInt(CfiPositionWidth.W)
+  val isCrossLine:      Bool            = Bool()
+  val ftqIdx:           FtqPtr          = new FtqPtr
+  val backendException: ExceptionType   = new ExceptionType
+  val twoPrefetchCase:  TwoPrefetchCase = new TwoPrefetchCase
+  val isSoftPrefetch:   Bool            = Bool()
+//  val isSamePageAsPrevFetchBlock: Bool            = Bool()
 
   def fromSoftPrefetch(req: SoftIfetchPrefetchBundle): PrefetchReqBundle = {
-    this.startAddr        := req.vaddr
-    this.nextlineStart    := DontCare
-    this.crossCacheline   := false.B // prefetch only one line for a prefetch.i instruction
-    this.ftqIdx           := DontCare
-    this.backendException := ExceptionType.None
-    this.isSoftPrefetch   := true.B
+    startVAddr       := req.vaddr
+    nextLineVAddr    := DontCare
+    takenCfiOffset   := DontCare
+    isCrossLine      := false.B // prefetch only one line for a prefetch.i instruction
+    ftqIdx           := DontCare
+    backendException := ExceptionType.None
+    twoPrefetchCase  := TwoPrefetchCase.None
+    isSoftPrefetch   := true.B
+//  isSamePageAsPrevFetchBlock := false.B
     this
   }
 }
@@ -239,23 +266,32 @@ class PrefetchReqBundle(implicit p: Parameters) extends ICacheBundle {
  *      To save area, we separate those signals from WayLookupEntry and store only once.
  */
 class WayLookupEntry(implicit p: Parameters) extends ICacheBundle {
-  val vSetIdx:     Vec[UInt] = Vec(PortNumber, UInt(idxBits.W))
-  val waymask:     Vec[UInt] = Vec(PortNumber, UInt(nWays.W))
-  val maybeRvcMap: Vec[UInt] = Vec(PortNumber, UInt(MaxInstNumPerBlock.W))
-  val metaCodes:   Vec[UInt] = Vec(PortNumber, UInt(MetaEccBits.W))
-  val pTag:        UInt      = UInt(tagBits.W)
-  val itlbPbmt:    UInt      = UInt(Pbmt.width.W)
+  val startVAddr:         PrunedAddr = PrunedAddr(VAddrBits)                 // TODO: remove it
+  val ftqIdx:             FtqPtr     = new FtqPtr
+  val takenCfiOffset:     UInt       = UInt(CfiPositionWidth.W)
+  val isBackendException: Bool       = Bool()
+  val isUncache:          Bool       = Bool()
+  val isCrossLine:        Bool       = Bool()
+  val vPageNumber:        UInt       = UInt((VAddrBits - PageOffsetWidth).W) // TODO: remove it
+  val lineSel:            Vec[Bool]  = Vec(DataBanks, Bool())
+  val bankSel:            Vec[UInt]  = Vec(PortNumber, UInt(DataBanks.W))
+  val vSetIdx:            Vec[UInt]  = Vec(PortNumber, UInt(idxBits.W))
+  val wayMask:            Vec[UInt]  = Vec(PortNumber, UInt(nWays.W))
+  val maybeRvcMap:        Vec[UInt]  = Vec(PortNumber, UInt(MaxInstNumPerBlock.W))
+  val metaCodes:          Vec[UInt]  = Vec(PortNumber, UInt(MetaEccBits.W))
+  val pTag:               UInt       = UInt(tagBits.W)
+  val itlbPbmt:           UInt       = UInt(Pbmt.width.W)
 
   def getMetaInfo(i: Int): MetaInfo = {
     val info = Wire(new MetaInfo)
-    info.waymask     := waymask(i)
+    info.waymask     := wayMask(i)
     info.maybeRvcMap := maybeRvcMap(i)
     info.metaCodes   := metaCodes(i)
     info
   }
 
   def updateMetaInfo(i: Int, info: MetaInfo): Unit = {
-    waymask(i)     := info.waymask
+    wayMask(i)     := info.waymask
     maybeRvcMap(i) := info.maybeRvcMap
     metaCodes(i)   := info.metaCodes
   }
@@ -268,12 +304,13 @@ class WayLookupExceptionEntry(implicit p: Parameters) extends ICacheBundle {
 }
 
 class WayLookupBundle(implicit p: Parameters) extends ICacheBundle {
+  val valid          = Bool()
   val entry          = new WayLookupEntry
   val exceptionEntry = new WayLookupExceptionEntry
 
   // for compatibility
   def vSetIdx:           Vec[UInt]     = entry.vSetIdx
-  def waymask:           Vec[UInt]     = entry.waymask
+  def waymask:           Vec[UInt]     = entry.wayMask
   def maybeRvcMap:       Vec[UInt]     = entry.maybeRvcMap
   def metaCodes:         Vec[UInt]     = entry.metaCodes
   def pTag:              UInt          = entry.pTag
@@ -281,6 +318,25 @@ class WayLookupBundle(implicit p: Parameters) extends ICacheBundle {
   def itlbException:     ExceptionType = exceptionEntry.itlbException
   def gpAddr:            PrunedAddr    = exceptionEntry.gpAddr
   def isForVSnonLeafPTE: Bool          = exceptionEntry.isForVSnonLeafPTE
+}
+
+class WayLookupFetchReq(implicit p: Parameters) extends ICacheBundle with ICacheDataHelper {
+  val bankSel:     Vec[UInt] = Vec(PortNumber, UInt(DataBanks.W))
+  val lineSel:     Vec[Bool] = Vec(DataBanks, Bool())
+  val vSetIdx:     Vec[UInt] = Vec(PortNumber, UInt(idxBits.W))
+  val wayMask:     Vec[UInt] = Vec(PortNumber, UInt(nWays.W))
+  val size:        UInt      = UInt((log2Ceil(FetchBlockSize) + 1).W)
+  val vPageNumber: UInt      = UInt((VAddrBits - PageOffsetWidth).W)
+
+  def fromWayLookupEntry(entry: WayLookupEntry): WayLookupFetchReq = {
+    bankSel     := entry.bankSel
+    lineSel     := entry.lineSel
+    vSetIdx     := entry.vSetIdx
+    wayMask     := entry.wayMask
+    size        := (entry.takenCfiOffset +& 1.U) << 1
+    vPageNumber := entry.vPageNumber
+    this
+  }
 }
 
 class WayLookupWriteBundle(implicit p: Parameters) extends WayLookupBundle {
@@ -379,4 +435,20 @@ class PrefetchPipePerfInfo(implicit p: Parameters) extends ICacheBundle {
 // inner WayLookup -> top
 class WayLookupPerfInfo(implicit p: Parameters) extends ICacheBundle {
   val empty: Bool = Bool()
+}
+
+class WayLookupToMainPipeBundle(implicit p: Parameters) extends ICacheBundle {
+  val req: Vec[WayLookupBundle] = Vec(MaxFetchReqNum, new WayLookupBundle)
+}
+
+class PrefetchToWayLookupBundle(implicit p: Parameters) extends ICacheBundle {
+  val wayLookupBundles: Vec[WayLookupBundle] = Vec(MaxPrefetchReqNum, new WayLookupBundle)
+}
+
+class MainPipeToFtqIO(implicit p: Parameters) extends ICacheBundle {
+  val readIdx: Vec[FtqPtr] = Output(Vec(MaxFetchReqNum + 1, new FtqPtr))
+}
+
+class ICacheToFtqIO(implicit p: Parameters) extends ICacheBundle {
+  val fromMainPipe: MainPipeToFtqIO = new MainPipeToFtqIO
 }

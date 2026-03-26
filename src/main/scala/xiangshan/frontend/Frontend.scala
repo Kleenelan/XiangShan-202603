@@ -218,21 +218,18 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // IFU-Ftq
   ifu.io.fromFtq <> ftq.io.toIfu
-  ftq.io.toIfu.req.ready := ifu.io.fromFtq.req.ready && icache.io.fromFtq.fetchReq.ready
-
   ftq.io.fromIfu <> ifu.io.toFtq
+
   bpu.io.fromFtq <> ftq.io.toBpu
   ftq.io.fromBpu <> bpu.io.toFtq
 
   // ICache-Ftq
   icache.io.fromFtq <> ftq.io.toICache
-  // override fetchReq.ready to sync with Ifu
-  ftq.io.toICache.fetchReq.ready := ifu.io.fromFtq.req.ready && icache.io.fromFtq.fetchReq.ready
-  icache.io.flush                := DontCare
+  ftq.io.fromICache := icache.io.toFtq
+  icache.io.flush   := DontCare
 
   // Ifu-ICache
   ifu.io.fromICache <> icache.io.toIfu
-  ifu.io.toICache <> icache.io.fromIfu
 
   // ICache-Backend
   icache.io.csrPfEnable := RegNext(csrCtrl.pf_ctrl.l1I_pf_enable)
@@ -274,7 +271,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   pfevent.io.distribute_csr := io.csrCtrl.distribute_csr
   private val csrevents = pfevent.io.hpmevent.take(8)
 
-  private val perfFromUnits = Seq(ifu, ibuffer, icache, ftq).flatMap(_.getPerfEvents)
+  private val perfFromUnits = Seq(ifu, ibuffer, ftq).flatMap(_.getPerfEvents)
   private val perfFromIO    = Seq()
   private val perfBlock     = Seq()
   private val perfFromITLB  = itlb.getPerfEvents.map { case (str, idx) => ("itlb_" + str, idx) }
@@ -362,28 +359,28 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
       io.backend.toFtq.redirect.bits.isMisPred
   )
   // TODO: doubleLine
-  XSPerfAccumulate(
-    "fetchedCacheLines",
-    Mux(
-      icache.io.toIfu.fetchResp.fire,
-      Mux(icache.io.toIfu.fetchResp.bits.doubleline, 2.U, 1.U),
-      0.U
-    )
-  )
-
-  // XSPerfCounters: Frontend Invalid
-  XSPerfAccumulate(
-    "stallCycles_fetch",
-    !ftq.io.toIfu.req.fire
-  )
-  XSPerfAccumulate(
-    "stallCycles_fetch_ftqNotvalid",
-    !ftq.io.toIfu.req.valid
-  )
-  XSPerfAccumulate(
-    "stallCycles_fetch_ifuNotReady",
-    !ifu.io.fromFtq.req.ready
-  )
+//  XSPerfAccumulate(
+//    "fetchedCacheLines",
+//    Mux(
+//      icache.io.toIfu.fetchResp.fire,
+//      Mux(icache.io.toIfu.fetchResp.bits.doubleline, 2.U, 1.U),
+//      0.U
+//    )
+//  )
+//
+//  // XSPerfCounters: Frontend Invalid
+//  XSPerfAccumulate(
+//    "stallCycles_fetch",
+//    !ftq.io.toIfu.req.fire
+//  )
+//  XSPerfAccumulate(
+//    "stallCycles_fetch_ftqNotvalid",
+//    !ftq.io.toIfu.req.valid
+//  )
+//  XSPerfAccumulate(
+//    "stallCycles_fetch_ifuNotReady",
+//    !ifu.io.fromFtq.req.ready
+//  )
   XSPerfAccumulate(
     "stallCycles_decodeFull",
     !io.backend.canAccept

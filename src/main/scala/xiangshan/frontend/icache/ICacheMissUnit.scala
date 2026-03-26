@@ -216,6 +216,8 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   // we can latch mshr.io.resp.bits since they are set on req.fire or acquire.fire, and keeps unchanged during response
   // however, we should not latch mshr.io.resp.valid, since io.flush/fencei may clear it at any time
   private val mshrValid = allMshrInfo(idNext).valid
+  // Debug guard: blkPAddr index and vSetIdx should always describe the same cache set.
+  private val mshrInfoBlkSetIdx = getIdxFromBlk(mshrInfo.blkPAddr)
 
   // get waymask from replacer when acquire fire
   io.victim.req.valid        := acquireArb.io.out.fire
@@ -231,6 +233,29 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   // NOTE: but we should not write meta/dataArray when flush/fencei
   // NOTE: tilelink spec asks corrupt to be set when denied is set, so we don't need to check deniedReg here
   private val writeSramValid = respValid && !corruptReg && !io.flush && !io.fencei
+
+  when(lastFireNext && mshrValid) {
+    assert(
+      mshrInfoBlkSetIdx === mshrInfo.vSetIdx,
+      "ICacheMissUnit mismatch: blkPAddr=0x%x blkSet=0x%x vSetIdx=0x%x source=%d way=%d",
+      mshrInfo.blkPAddr,
+      mshrInfoBlkSetIdx,
+      mshrInfo.vSetIdx,
+      idNext,
+      mshrInfo.way
+    )
+    when(mshrInfoBlkSetIdx =/= mshrInfo.vSetIdx) {
+      // Keep a direct trace for wave/log correlation when set index metadata is inconsistent.
+      printf(
+        "[ICacheMissUnit][set-mismatch] blkPAddr=0x%x blkSet=0x%x vSetIdx=0x%x source=%d way=%d\n",
+        mshrInfo.blkPAddr,
+        mshrInfoBlkSetIdx,
+        mshrInfo.vSetIdx,
+        idNext,
+        mshrInfo.way
+      )
+    }
+  }
 
   // write SRAM
   io.metaWrite.req.bits.generate(

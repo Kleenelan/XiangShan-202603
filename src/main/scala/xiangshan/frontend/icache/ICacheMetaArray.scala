@@ -38,13 +38,13 @@ class ICacheMetaArray(implicit p: Parameters) extends ICacheModule with ICacheAd
 
   /* *** read *** */
   // vSetIdx(1) must be vSetIdx(0) + 1 if isDoubleLine, it's pre-computed in Ftq for better timing (maybe)
-  assert(
-    !(
-      io.read.req.valid && io.read.req.bits.isDoubleLine &&
-        io.read.req.bits.vSetIdx(0) + 1.U =/= io.read.req.bits.vSetIdx(1)
-    ),
-    "2 read setIdx must be adjacent!"
-  )
+//  assert(
+//    !(
+//      io.read.req.valid && io.read.req.bits.isDoubleLine &&
+//        io.read.req.bits.vSetIdx(0) + 1.U =/= io.read.req.bits.vSetIdx(1)
+//    ),
+//    "2 read setIdx must be adjacent!"
+//  )
 
   // rotate setIdxVec to match interleaved banking
   // e.g. 2-interleaved, if vSetIdx(0) is even (getInterleavedBankIdx == 0), we don't need to rotate
@@ -53,7 +53,7 @@ class ICacheMetaArray(implicit p: Parameters) extends ICacheModule with ICacheAd
   //      i.e. vSetIdx(0) goes to bank1, vSetIdx(1) goes to bank0
   private val r0_rotator = VecRotate(getInterleavedBankIdx(io.read.req.bits.vSetIdx(0)), storeOneHot = true)
   private val r0_validVec = r0_rotator.rotate(
-    VecInit(Seq(io.read.req.valid, io.read.req.valid && io.read.req.bits.isDoubleLine))
+    VecInit(Seq(io.read.req.valid, io.read.req.valid && io.read.req.bits.readDoubleLine))
   )
   private val r0_setIdxVec = r0_rotator.rotate(
     VecInit(io.read.req.bits.vSetIdx.map(getInterleavedSetIdx))

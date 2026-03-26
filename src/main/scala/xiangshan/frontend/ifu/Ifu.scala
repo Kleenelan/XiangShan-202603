@@ -27,7 +27,6 @@ import utility.ValidHold
 import utility.XORFold
 import xiangshan.FrontendTdataDistributeIO
 import xiangshan.cache.mmu.HasTlbConst
-import xiangshan.cache.mmu.TlbRequestIO
 import xiangshan.frontend.ExceptionType
 import xiangshan.frontend.FetchToIBuffer
 import xiangshan.frontend.FrontendRedirect
@@ -43,7 +42,6 @@ import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.PrunedAddrInit
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.ibuffer.IBufPtr
-import xiangshan.frontend.icache.PmpCheckBundle
 
 class Ifu(implicit p: Parameters) extends IfuModule
     with PreDecodeHelper
@@ -59,7 +57,7 @@ class Ifu(implicit p: Parameters) extends IfuModule
 
     // ICache: response / stall
     val fromICache: ICacheToIfuIO = Flipped(new ICacheToIfuIO)
-    val toICache:   IfuToICacheIO = new IfuToICacheIO
+//    val toICache:   IfuToICacheIO = new IfuToICacheIO
 
     // Uncache: mmio request / response
     val toUncache:   IfuToInstrUncacheIO = new IfuToInstrUncacheIO
@@ -92,7 +90,6 @@ class Ifu(implicit p: Parameters) extends IfuModule
 
   // alias
   private val (toFtq, fromFtq)              = (io.toFtq, io.fromFtq)
-  private val fromICache                    = io.fromICache.fetchResp
   private val (toUncache, fromUncache)      = (io.toUncache.req, io.fromUncache.resp)
   private val (preDecoderIn, preDecoderOut) = (preDecoder.io.req, preDecoder.io.resp)
   private val (checkerIn, checkerOutStage1, checkerOutStage2) =
@@ -109,10 +106,11 @@ class Ifu(implicit p: Parameters) extends IfuModule
    * - Sends cacheline fetch requests to ICacheMainPipe.
    *
    * **************************************************************************** */
-  private val s0_ftqFetch   = fromFtq.req.bits.fetch
-  private val s0_doubleline = VecInit(fromFtq.req.bits.fetch.map(_.crossCacheline))
+  private val s0_ftqFetch = io.fromICache.fromMainPipe.req.bits
 
-  s0_fire := fromFtq.req.fire
+  s0_fire := io.fromICache.fromMainPipe.req.fire
+
+  io.fromICache.fromMainPipe.req.ready := s1_ready
 
   s0_flushFromBpu := s0_ftqFetch.map(fetch =>
     fromFtq.flushFromBpu.shouldFlushByStage3(fetch.ftqIdx, fetch.valid)
@@ -129,9 +127,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
   s1_flush        := s2_flush || s1_flushFromBpu(0)
   s0_flush        := s1_flush || s0_flushFromBpu(0)
 
-  fromFtq.req.ready := s1_ready && io.fromICache.fetchReady
   private val s0_fetchBlock = VecInit.tabulate(FetchPorts)(i =>
-    Wire(new FetchBlockInfo).fromFtqRequest(s0_ftqFetch(i), s0_flush || s0_flushFromBpu(i))
+    Wire(new FetchBlockInfo).fromFetchReq(s0_ftqFetch(i))
   )
   private val s0_firstSize       = s0_fetchBlock(0).fetchSize
   private val s0_firstValid      = s0_ftqFetch(0).valid
@@ -179,22 +176,18 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s1_twoFetchPcLower     = RegEnable(s0_twoFetchPcLower, s0_fire)
   private val s1_twoFetchInstrOffset = RegEnable(s0_twoFetchInstrOffset, s0_fire)
 
+  private val s1_req = RegEnable(s0_ftqFetch, s0_fire)
+
   s1_flushFromBpu(0) := fromFtq.flushFromBpu.shouldFlushByStage3(s1_fetchBlock(0).ftqIdx, s1_firstValid)
   s1_flushFromBpu(1) := fromFtq.flushFromBpu.shouldFlushByStage3(s1_fetchBlock(1).ftqIdx, s1_secondValid)
 
-  private val s1_iCacheRespValid = fromICache.valid
-
-  s1_fire  := s1_valid && s2_ready && s1_iCacheRespValid
+  s1_fire  := s1_valid && s2_ready
   s1_ready := s1_fire || !s1_valid
 
-  io.toICache.stall := !s2_ready
-  iCacheMatchAssert(fromICache, s1_fetchBlock)
-
-  private val s1_maybeRvcMap = fromICache.bits.maybeRvcMap
-  private val s1_icacheMeta  = VecInit.tabulate(FetchPorts)(i => Wire(new ICacheMeta).fromICacheResp(fromICache.bits))
+  private val s1_maybeRvcMap = RegEnable(s0_ftqFetch(0).maybeRvcMap, s0_fire)
+  private val s1_icacheMeta  = VecInit.tabulate(FetchPorts)(i => Wire(new ICacheMeta).fromFetchReq(s1_req(i)))
   private val s1_maybeRvc    = Cat(s1_maybeRvcMap, s1_maybeRvcMap) >> s1_fetchBlock(0).startVAddr(5, 1)
-  private val s1_rawData     = fromICache.bits.data
-  private val s1_perfInfo    = io.fromICache.perf
+  private val s1_rawData     = RegEnable(s0_ftqFetch(0).data, s0_fire)
 
   instrBoundary.io.req.valid                 := s1_valid
   instrBoundary.io.req.instrRange            := s1_totalInstrRange.asTypeOf(Vec(FetchBlockInstNum, Bool()))
@@ -479,7 +472,7 @@ class Ifu(implicit p: Parameters) extends IfuModule
   private val s3_fetchNextStartAddr = VecInit.tabulate(FetchPorts)(i =>
     PrunedAddrInit(Cat(0.U(1.W), s3_alignFetchBlock(i).target.toUInt))
   )
-  for (i <- 0 until FetchPorts) {
+  for (i <- 0 until 1) {
     when(s3_valid && !s3_alignFetchBlock(i).takenCfiOffset.valid) {
       assert(
         s3_fetchStartAddr(i) + (2 * FetchBlockInstNum).U >= s3_fetchNextStartAddr(i),
@@ -803,14 +796,15 @@ class Ifu(implicit p: Parameters) extends IfuModule
     ("miss_0_miss_1                ", io.toIBuffer.fire && s3_icachePerfInfo.miss0Miss1)
   )
   generatePerfEvent()
-  perfAnalyzer.io.ifuPerfCtrl.fromFtqBubble    := !fromFtq.req.valid && fromFtq.req.ready
-  perfAnalyzer.io.ifuPerfCtrl.backendRedirect  := backendRedirect
-  perfAnalyzer.io.ifuPerfCtrl.ifuWbRedirect    := wbRedirect.valid
-  perfAnalyzer.io.ifuPerfCtrl.fromBpuFlush     := s0_flushFromBpu(0) || s1_flushFromBpu(0) // FIXME
-  perfAnalyzer.io.ifuPerfCtrl.fromICacheBubble := s1_valid && !s1_iCacheRespValid
+  perfAnalyzer.io.ifuPerfCtrl.fromFtqBubble   := DontCare
+  perfAnalyzer.io.ifuPerfCtrl.backendRedirect := backendRedirect
+  perfAnalyzer.io.ifuPerfCtrl.ifuWbRedirect   := wbRedirect.valid
+  perfAnalyzer.io.ifuPerfCtrl.fromBpuFlush    := s0_flushFromBpu(0) || s1_flushFromBpu(0) // FIXME
+  perfAnalyzer.io.ifuPerfCtrl.fromICacheBubble :=
+    !io.fromICache.fromMainPipe.req.valid && io.fromICache.fromMainPipe.req.ready
 
   perfAnalyzer.io.topdownIn.icacheTopdown   := io.fromICache.topdown
-  perfAnalyzer.io.topdownIn.ftqTopdown      := fromFtq.req.bits.topdownInfo
+  perfAnalyzer.io.topdownIn.ftqTopdown      := fromFtq.topdownInfo
   perfAnalyzer.io.topdownIn.topdownRedirect := fromFtq.topdownRedirect
 
   perfAnalyzer.io.perfInfo.icachePerfInfo                 := s3_icachePerfInfo

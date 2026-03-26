@@ -19,6 +19,8 @@ import chisel3._
 import chisel3.util._
 import ftq.BpuFlushInfo
 import ftq.FtqPtr
+import ftq.FtqToMainPipeIO
+import ftq.FtqToPrefetchIO
 import org.chipsalliance.cde.config.Parameters
 import utility.InstSeqNum
 import utility.XSError
@@ -37,12 +39,12 @@ import xiangshan.frontend.bpu.BpuRedirect
 import xiangshan.frontend.bpu.BpuTrain
 import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.bpu.BranchInfo
-import xiangshan.frontend.bpu.mbtb.MainBtbMeta
 import xiangshan.frontend.ibuffer.IBufPtr
+import xiangshan.frontend.icache.HasICacheParameters
 import xiangshan.frontend.icache.ICacheCacheLineHelper
 import xiangshan.frontend.icache.ICachePerfInfo
-import xiangshan.frontend.icache.ICacheRespBundle
 import xiangshan.frontend.icache.ICacheTopdownInfo
+import xiangshan.frontend.icache.MainPipeToIfuIO
 import xiangshan.frontend.instruncache.InstrUncacheReq
 import xiangshan.frontend.instruncache.InstrUncacheResp
 
@@ -99,30 +101,17 @@ class FtqPrefetchRequest(implicit p: Parameters) extends FrontendBundle with ICa
   def crossCacheline: Bool = super.isCrossLine(this.startVAddr, this.takenCfiOffset)
 }
 
-class FtqFetchRequest(implicit p: Parameters) extends FrontendBundle with ICacheCacheLineHelper {
-  val startVAddr:         PrunedAddr = PrunedAddr(VAddrBits)
-  val nextCachelineVAddr: PrunedAddr = PrunedAddr(VAddrBits)
-  val ftqIdx:             FtqPtr     = new FtqPtr
-  val takenCfiOffset:     UInt       = UInt(CfiPositionWidth.W)
-  val isBackendException: Bool       = Bool()
-
-  def crossCacheline: Bool = super.isCrossLine(this.startVAddr, this.takenCfiOffset)
-}
-
 class FtqToICacheIO(implicit p: Parameters) extends FrontendBundle {
-  // NOTE: req.bits must be prepared in T cycle
-  // while req.valid is set true in T + 1 cycle
-  val fetchReq:      DecoupledIO[FtqFetchRequest]    = Decoupled(new FtqFetchRequest)
-  val prefetchReq:   DecoupledIO[FtqPrefetchRequest] = Decoupled(new FtqPrefetchRequest)
-  val flushFromBpu:  BpuFlushInfo                    = new BpuFlushInfo
-  val redirectFlush: Bool                            = Output(Bool())
+  val toPrefetch:    FtqToPrefetchIO = new FtqToPrefetchIO
+  val toMainPipe:    FtqToMainPipeIO = new FtqToMainPipeIO
+  val flushFromBpu:  BpuFlushInfo    = new BpuFlushInfo
+  val redirectFlush: Bool            = Output(Bool())
 }
 
 class ICacheToIfuIO(implicit p: Parameters) extends FrontendBundle {
-  val fetchResp:  Valid[ICacheRespBundle] = Valid(new ICacheRespBundle)
-  val topdown:    ICacheTopdownInfo       = Output(new ICacheTopdownInfo)
-  val perf:       ICachePerfInfo          = Output(new ICachePerfInfo)
-  val fetchReady: Bool                    = Output(Bool())
+  val fromMainPipe: MainPipeToIfuIO   = new MainPipeToIfuIO
+  val topdown:      ICacheTopdownInfo = Output(new ICacheTopdownInfo)
+  val perf:         ICachePerfInfo    = Output(new ICachePerfInfo)
 }
 
 class IfuToICacheIO(implicit p: Parameters) extends FrontendBundle {
@@ -138,14 +127,10 @@ class InstrUncacheToIfuIO(implicit p: Parameters) extends FrontendBundle {
 }
 
 class FtqToIfuIO(implicit p: Parameters) extends FrontendBundle {
-  class FtqToIfuReq extends Bundle {
-    val fetch:       Vec[FetchRequestBundle] = Vec(FetchPorts, new FetchRequestBundle)
-    val topdownInfo: FrontendTopDownBundle   = new FrontendTopDownBundle
-  }
-  val req:             DecoupledIO[FtqToIfuReq] = Decoupled(new FtqToIfuReq)
-  val redirect:        Valid[Redirect]          = Valid(new Redirect)
-  val topdownRedirect: Valid[Redirect]          = Valid(new Redirect) // TODO: what's this for?
-  val flushFromBpu:    BpuFlushInfo             = new BpuFlushInfo
+  val redirect:        Valid[Redirect]       = Valid(new Redirect)
+  val topdownRedirect: Valid[Redirect]       = Valid(new Redirect) // TODO: what's this for?
+  val flushFromBpu:    BpuFlushInfo          = new BpuFlushInfo
+  val topdownInfo:     FrontendTopDownBundle = new FrontendTopDownBundle
 }
 
 class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
