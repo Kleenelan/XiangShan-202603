@@ -134,9 +134,10 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
   s3_overrideData.phrMeta   := io.train.s3_phrMeta
   s3_overrideData.foldedPhr := s3_foldedPhrReg
 
-  s1_overrideData.valid              := s1_valid
-  s1_overrideData.taken              := io.train.s1_prediction.taken
-  s1_overrideData.cfiPc              := getCfiPcFromPosition(io.train.s1_startPc, io.train.s1_prediction.cfiPosition)
+  s1_overrideData.valid := s1_valid
+  s1_overrideData.taken := io.train.s1_prediction.taken
+  // s1_overrideData.cfiPc              := getCfiPcFromPosition(io.train.s1_startPc, io.train.s1_prediction.cfiPosition)
+  s1_overrideData.cfiPc              := io.train.s1_cfiPc
   s1_overrideData.target             := io.train.s1_prediction.target
   s1_overrideData.foldedPhr          := s1_foldedPhrReg
   s1_overrideData.phrMeta.phrPtr     := s1_phrPtr

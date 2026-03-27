@@ -73,7 +73,8 @@ class PhrUpdate(implicit p: Parameters) extends PhrBundle {
 
   val s1_valid:      Bool       = Bool()
   val s1_prediction: Prediction = new Prediction()
-  val s1_startPc:    PrunedAddr = PrunedAddr(VAddrBits)
+  val s1_cfiPc:      PrunedAddr = PrunedAddr(VAddrBits)
+  // val s1_startPc:    PrunedAddr = PrunedAddr(VAddrBits)
 
   val s3_override:   Bool       = Bool()
   val s3_phrMeta:    PhrMeta    = new PhrMeta()

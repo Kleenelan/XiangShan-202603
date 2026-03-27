@@ -90,6 +90,17 @@ trait HalfAlignHelper extends HasBpuParameters {
     )
     position - getAlignedInstOffset(startPc)
   }
+
+  def getCfiHighPc(startPc: PrunedAddr): (UInt, UInt) = {
+    val pcHighPlus1 = startPc(startPc.length - 1, FetchBlockAlignWidth) + 1.U
+    val pcHigh      = startPc(startPc.length - 1, FetchBlockAlignWidth)
+    (pcHigh, pcHighPlus1)
+  }
+  def getCfiPcFromPosition(pcHigh: UInt, pcHighPlus1: UInt, position: UInt): PrunedAddr = {
+    val carry          = position(CfiPositionWidth - 1)
+    val cfiPcUpperBits = Mux(carry, pcHighPlus1, pcHigh)
+    PrunedAddrInit(Cat(cfiPcUpperBits, position(CfiPositionWidth - 2, 0), 0.U(instOffsetBits.W)))
+  }
 }
 
 trait CrossPageHelper extends HasBpuParameters {

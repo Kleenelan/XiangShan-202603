@@ -146,9 +146,12 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     s0_startPcReg := io.resetVector
   }
 
-  private val s1_startPc = RegEnable(s0_startPc, s0_fire)
-  private val s2_startPc = RegEnable(s1_startPc, s1_fire)
-  private val s3_startPc = RegEnable(s2_startPc, s2_fire)
+  private val (s0_startPcHigh, s0_startPcHighPlus) = getCfiHighPc(s0_startPc)
+  private val s1_startPc                           = RegEnable(s0_startPc, s0_fire)
+  private val s1_startPcHigh                       = RegEnable(s0_startPcHigh, s0_fire)
+  private val s1_startPcHighPlus                   = RegEnable(s0_startPcHighPlus, s0_fire)
+  private val s2_startPc                           = RegEnable(s1_startPc, s1_fire)
+  private val s3_startPc                           = RegEnable(s2_startPc, s2_fire)
 
   // abtb meta won't be sent to ftq, used for abtb fast train
   private val s2_abtbMeta = RegEnable(abtb.io.meta, s1_fire)
@@ -317,12 +320,16 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val ubtbTakenData        = Wire(new PhrTakenData)
   private val abtbTakenData        = Wire(Vec(NumAheadBtbPredictionEntries, new PhrTakenData))
   ubtbTakenData.taken  := ubtb.io.prediction.bits.taken
-  ubtbTakenData.cfiPc  := getCfiPcFromPosition(s1_startPc, ubtb.io.prediction.bits.cfiPosition)
+  ubtbTakenData.cfiPc  := getCfiPcFromPosition(s1_startPcHigh, s1_startPcHighPlus, ubtb.io.prediction.bits.cfiPosition)
   ubtbTakenData.target := s1_ubtbPrediction.target
 
   for (i <- 0 until NumAheadBtbPredictionEntries) {
-    abtbTakenData(i).taken  := s1_abtbTakenMask(i)
-    abtbTakenData(i).cfiPc  := getCfiPcFromPosition(s1_startPc, abtb.io.prediction(i).bits.cfiPosition)
+    abtbTakenData(i).taken := s1_abtbTakenMask(i)
+    abtbTakenData(i).cfiPc := getCfiPcFromPosition(
+      s1_startPcHigh,
+      s1_startPcHighPlus,
+      abtb.io.prediction(i).bits.cfiPosition
+    )
     abtbTakenData(i).target := s1_abtbPrediction(i).target
   }
 
@@ -461,6 +468,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s2_foldedPhr   = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
   private val s3_foldedPhr   = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
   private val trainFoldedPhr = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
+  private val s1_cfiPc       = getCfiPcFromPosition(s1_startPcHigh, s1_startPcHighPlus, s1_prediction.cfiPosition)
 
   phr.io.train.s0_stall       := s0_stall
   phr.io.train.stageCtrl      := stageCtrl
@@ -471,7 +479,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   phr.io.train.s3_startPc     := s3_startPc
   phr.io.train.s1_valid       := s1_fire
   phr.io.train.s1_prediction  := s1_prediction
-  phr.io.train.s1_startPc     := s1_startPc
+  phr.io.train.s1_cfiPc       := s1_cfiPc
   phr.io.s1_takenData.ubtb    := ubtbTakenData
   phr.io.s1_takenData.abtb    := abtbTakenData
   phr.io.s1_takenData.useAbtb := s1_abtbValid
@@ -490,7 +498,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   dontTouch(phrBits)
 
   // ghr update
-  private val s1_cfiPc = getCfiPcFromPosition(s1_startPc, s1_prediction.cfiPosition)
+  // private val s1_cfiPc = getCfiPcFromPosition(s1_startPc, s1_prediction.cfiPosition)
   private val s1_imliTaken =
     s1_prediction.taken && s1_prediction.attribute.isConditional && (s1_cfiPc.addr > s1_prediction.target.addr)
 
