@@ -97,7 +97,7 @@ class MicroTageTable(
     bank.io.r.req.bits.setIdx := bankReadInnerIndex
   }
 
-  io.resetDone := entrySram.map(_.io.r.req.ready).reduce(_ && _)
+  io.resetDone := entrySram.map(_.io.resetDone).reduce(_ && _)
 
   // Pipeline stage: capture bank selection from previous cycle
   private val a1_bankOH = RegNext(bankOH, 0.U(numBanks.W))

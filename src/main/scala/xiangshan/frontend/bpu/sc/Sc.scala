@@ -80,15 +80,13 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
   private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
 
-  private val resetDone = RegInit(false.B)
-  when(pathTable.map(_.io.resetDone).reduce(_ && _) &&
-    globalTable.map(_.io.resetDone).reduce(_ && _) &&
-    bwTable.map(_.io.resetDone).reduce(_ && _) &&
-    imliTable.io.resetDone &&
-    biasTable.io.resetDone) {
-    resetDone := true.B
-  }
-  io.resetDone := resetDone
+  io.resetDone := (
+    pathTable.map(_.io.resetDone) ++
+      globalTable.map(_.io.resetDone) ++
+      bwTable.map(_.io.resetDone) :+
+      imliTable.io.resetDone :+
+      biasTable.io.resetDone
+  ).reduce(_ && _)
 
   io.trainReady := true.B
 

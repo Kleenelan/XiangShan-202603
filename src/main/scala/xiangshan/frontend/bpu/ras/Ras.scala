@@ -52,6 +52,7 @@ class Ras(implicit p: Parameters) extends BasePredictor with HasRasParameters wi
 
   val io: RasIO = IO(new RasIO)
 
+  // Ras used Regfile instead of SRAM to store entires
   io.resetDone := true.B
 
   io.trainReady := true.B

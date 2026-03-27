@@ -154,7 +154,7 @@ class TageTable(
     )
   )
 
-  io.resetDone := entrySram.flatten.map(_.io.r.req.ready).reduce(_ && _)
+  io.resetDone := entrySram.flatten.map(_.io.resetDone).reduce(_ && _)
 
   XSPerfAccumulate("predict_read", io.predictReadReq.valid)
   XSPerfAccumulate("train_read", io.trainReadReq.valid)

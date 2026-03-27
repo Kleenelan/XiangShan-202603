@@ -249,11 +249,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_ready := s3_fire || !s3_valid
 
   private val resetDone = RegInit(false.B)
-  resetDone := predictors.map(_.io.resetDone).reduce(_ && _)
-  s0_fire   := s1_ready && resetDone
-  s1_fire   := s1_valid && s2_ready && io.toFtq.prediction.ready
-  s2_fire   := s2_valid && s3_ready
-  s3_fire   := s3_valid
+  when(predictors.map(_.io.resetDone).reduce(_ && _)) {
+    resetDone := true.B
+  }
+  s0_fire := s1_ready && resetDone
+  s1_fire := s1_valid && s2_ready && io.toFtq.prediction.ready
+  s2_fire := s2_valid && s3_ready
+  s3_fire := s3_valid
 
   when(s0_fire)(s1_valid := true.B)
     .elsewhen(s1_flush)(s1_valid := false.B)

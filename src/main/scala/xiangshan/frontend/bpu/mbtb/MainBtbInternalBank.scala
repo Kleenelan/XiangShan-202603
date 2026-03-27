@@ -132,11 +132,7 @@ class MainBtbInternalBank(
     flow = true
   ))
 
-  private val resetDone = RegInit(false.B)
-  when(entrySrams.map(_.io.r.req.ready).reduce(_ && _) && counterSram.io.r.req.ready) {
-    resetDone := true.B
-  }
-  io.resetDone := resetDone
+  io.resetDone := entrySrams.map(_.io.resetDone).reduce(_ && _) && counterSram.io.resetDone
 
   /* *** sram -> io *** */
   // handle entry & counter together
