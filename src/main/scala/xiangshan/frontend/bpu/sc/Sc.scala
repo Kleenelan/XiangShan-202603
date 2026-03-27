@@ -570,6 +570,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t2_bankMask                   = RegEnable(t1_bankMask, t1_fire)
   private val t2_pathSetIdx                 = RegEnable(VecInit(t1_pathSetIdx), t1_fire)
   private val t2_globalSetIdx               = RegEnable(VecInit(t1_globalSetIdx), t1_fire)
+  private val t2_bwSetIdx                   = RegEnable(VecInit(t1_bwSetIdx), t1_fire)
   private val t2_imliSetIdx                 = RegEnable(t1_imliSetIdx, t1_fire)
   private val t2_biasSetIdx                 = RegEnable(t1_biasSetIdx, t1_fire)
   private val t2_commonHR                   = RegEnable(t1_commonHR, t1_fire)
@@ -577,6 +578,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t2_writePathEntryVec          = RegEnable(t1_writePathEntryVec, t1_fire)
   private val t2_writeGlobalEntryWayMaskVec = RegEnable(VecInit(t1_writeGlobalEntryWayMaskVec), t1_fire)
   private val t2_writeGlobalEntryVec        = RegEnable(t1_writeGlobalEntryVec, t1_fire)
+  private val t2_writeBWEntryWayMaskVec     = RegEnable(VecInit(t1_writeBWEntryWayMaskVec), t1_fire)
+  private val t2_writeBWEntryVec            = RegEnable(t1_writeBWEntryVec, t1_fire)
   private val t2_writeBiasWayMask           = RegEnable(t1_writeBiasWayMask, t1_fire)
   private val t2_writeBiasEntryVec          = RegEnable(t1_writeBiasEntryVec, t1_fire)
   private val t2_writeImliWayMask           = RegEnable(t1_writeImliWayMask, t1_fire)
@@ -601,7 +604,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       table.io.update.entryVec := writeEntries
   }
 
-  bwTable.zip(t1_bwSetIdx).zip(t1_writeBWEntryVec).zip(t1_writeBWEntryWayMaskVec).foreach {
+  bwTable.zip(t2_bwSetIdx).zip(t2_writeBWEntryVec).zip(t2_writeBWEntryWayMaskVec).foreach {
     case (((table, idx), writeEntries), writeWayMask) =>
       table.io.update.valid    := t2_writeValid && t2_commonHR.valid && BWEnable.B
       table.io.update.setIdx   := idx
