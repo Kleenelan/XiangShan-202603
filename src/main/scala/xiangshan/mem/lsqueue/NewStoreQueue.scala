@@ -981,10 +981,9 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
     val writeBack = Wire(new NewExuOutput(staParams.head))
     writeBack.toRob.valid                        := (uncacheState === UncacheState.writeback) || (cboState === CboState.writeback)
     writeBack.toRob.bits.robIdx := dataEntries.head.uop.robIdx
-    writeBack.toRob.bits.exceptionVec.foreach{ case x =>
-      x := ExceptionNO.selectByFu(0.U.asTypeOf(ExceptionVec()), StaCfg)
-      x(hardwareError) := hasHardwareError
-      x(storeAccessFault) := hasAccessFault} // override
+    writeBack.toRob.bits.exceptionVec.init
+    writeBack.toRob.bits.exceptionVec(hardwareError) := hasHardwareError
+    writeBack.toRob.bits.exceptionVec(storeAccessFault) := hasAccessFault // override
     writeBack.toRob.bits.trigger.foreach(_ := DontCare)
     writeBack.toRob.bits.isRVC.foreach(_ := DontCare)
     writeBack.toRob.bits.sqIdx.foreach(_ := io.rdataPtrExt.head)
@@ -1006,7 +1005,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
 
     io.exceptionInfo.valid             := (uncacheState === UncacheState.writeback) || (cboState === CboState.writeback)
     io.exceptionInfo.bits.robIdx       := dataEntries.head.uop.robIdx
-    io.exceptionInfo.bits.exceptionVec := ExceptionNO.selectByFu(writeBack.toRob.bits.exceptionVec.get, StaCfg)
+    io.exceptionInfo.bits.exceptionVec extendFrom writeBack.toRob.bits.exceptionVec
     // TODO: why not fullVaddr and why don't have gpaddr ?
     io.exceptionInfo.bits.vaddr        := dataEntries.head.vaddr
     io.exceptionInfo.bits.gpaddr       := 0.U.asTypeOf(io.exceptionInfo.bits.gpaddr)
