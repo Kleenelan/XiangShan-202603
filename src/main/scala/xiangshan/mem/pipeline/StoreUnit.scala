@@ -305,7 +305,7 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   val s1_tlb_miss  = io.tlb.resp.bits.miss && io.tlb.resp.valid && s1_valid
   val s1_tlb_hit   = !io.tlb.resp.bits.miss && io.tlb.resp.valid && s1_valid
   val s1_pbmt      = Mux(s1_tlb_hit, io.tlb.resp.bits.pbmt.head, 0.U(Pbmt.width.W))
-  val s1_exception = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, StaCfg).asUInt.orR
+  val s1_exception = s1_out.uop.exceptionVec.selectByFu(StaCfg).orR
   val s1_isvec     = RegEnable(s0_out.isvec, false.B, s0_fire)
   val s1_misalignNeedReplay = RegEnable(s0_misalignNeedReplay, false.B, s0_fire)
   //We don't want `StoreUnit` to have an additional effect on the Store of vector from a `misalignBuffer,`
@@ -488,9 +488,9 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   val s2_pmp = WireInit(io.pmp)
 
   val s2_exception = RegNext(s1_feedback.bits.hit) &&
-                    (s2_trigger_debug_mode || ExceptionNO.selectByFu(s2_out.uop.exceptionVec, StaCfg).asUInt.orR) && s2_vecActive
+                    (s2_trigger_debug_mode || s2_out.uop.exceptionVec.selectByFu(StaCfg).orR) && s2_vecActive
   val s2_un_misalign_exception =  RegNext(s1_feedback.bits.hit) &&
-                    (s2_trigger_debug_mode || ExceptionNO.selectByFuAndUnSelect(s2_out.uop.exceptionVec, StaCfg, Seq(storeAddrMisaligned)).asUInt.orR)
+                    (s2_trigger_debug_mode || s2_out.uop.exceptionVec.selectByFu(StaCfg, storeAddrMisaligned).orR)
 
   val s2_mmio = (s2_in.mmio || (Pbmt.isPMA(s2_pbmt) && s2_pmp.mmio)) && RegNext(s1_feedback.bits.hit)
   val s2_memBackTypeMM = !s2_pmp.mmio
@@ -566,7 +566,7 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   // prefetch related
   io.toLsqRe.cacheMiss       := io.dcache.resp.fire && io.dcache.resp.bits.miss // miss info
   // when support new unalign, hasException need to consider second request.
-  io.toLsqRe.hasException    := (ExceptionNO.selectByFu(s2_out.uop.exceptionVec, StaCfg).asUInt.orR ||
+  io.toLsqRe.hasException    := (s2_out.uop.exceptionVec.selectByFu(StaCfg).orR ||
     TriggerAction.isDmode(s2_out.uop.trigger) || s2_out.af) && s2_valid && !s2_kill
   io.toLsqRe.paddr               := DontCare
   io.toLsqRe.vaddr               := DontCare
@@ -636,7 +636,7 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   s3_out.v0Wen.foreach(_ := s3_in.uop.v0Wen)
   s3_out.vlWen.foreach(_ := s3_in.uop.vlWen)
   s3_out.redirect.foreach(_ := 0.U.asTypeOf(ValidIO(new Redirect)))
-  s3_out.exceptionVec.foreach(_ := s3_in.uop.exceptionVec)
+  s3_out.exceptionVec := s3_in.uop.exceptionVec
   s3_out.flushPipe.foreach(_ := s3_in.uop.flushPipe)
   s3_out.replay.foreach(_ := s3_in.uop.replayInst)
   s3_out.lqIdx.foreach(_ := s3_in.uop.lqIdx)
@@ -727,12 +727,12 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   io.stout.debug := sx_last_in.output.debug
   io.stout.debug_seqNum.foreach(_  := sx_last_in.output.debug_seqNum.get)
   io.stout.perfDebugInfo.foreach(_  := sx_last_in.output.perfDebugInfo.get)
-  io.stout.toRob.bits.exceptionVec.foreach(_ := ExceptionNO.selectByFu(sx_last_in.output.exceptionVec.get, StaCfg))
+  io.stout.toRob.bits.exceptionVec := sx_last_in.output.exceptionVec
 
   // exceptionInfo Gen
   io.exceptionInfo.valid             := sx_last_valid && !sx_last_in_vec // normal writeback, not vector writeback
   io.exceptionInfo.bits.robIdx       := sx_last_in.output.robIdx
-  io.exceptionInfo.bits.exceptionVec := ExceptionNO.selectByFu(sx_last_in.output.exceptionVec.get, StaCfg)
+  io.exceptionInfo.bits.exceptionVec extendFrom sx_last_in.output.exceptionVec
   io.exceptionInfo.bits.vaddr        := sx_last_in.vaddr
   io.exceptionInfo.bits.gpaddr       := sx_last_in.gpaddr
   io.exceptionInfo.bits.isForVSnonLeafPTE := sx_last_in.isForVSnonLeafPTE
@@ -752,7 +752,7 @@ class StoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModu
   io.vecstout.bits.trigger    := sx_last_in.output.trigger.get
   io.vecstout.bits.nc := sx_last_in.nc
   io.vecstout.bits.mmio := sx_last_in.mmio
-  io.vecstout.bits.exceptionVec := ExceptionNO.selectByFu(sx_last_in.output.exceptionVec.get, VstuCfg)
+  io.vecstout.bits.exceptionVec := sx_last_in.output.exceptionVec.selectByFu(StaCfg)
   io.vecstout.bits.hasException := sx_last_in.hasException
   io.vecstout.bits.elemIdx     := sx_last_in.elemIdx
   io.vecstout.bits.alignedType := sx_last_in.alignedType

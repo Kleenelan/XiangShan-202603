@@ -186,7 +186,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   val splitStoreReqs = RegInit(VecInit(List.fill(maxSplitNum)(0.U.asTypeOf(new LsPipelineBundle))))
   val splitStoreResp = RegInit(VecInit(List.fill(maxSplitNum)(0.U.asTypeOf(new SqWriteBundle))))
   val isCrossPage    = RegInit(false.B)
-  val exceptionVec   = RegInit(0.U.asTypeOf(ExceptionVec()))
+  val exceptionVec   = RegInit(ExceptSparseVec.zeros(StaCfg.exceptionOut))
   val unSentStores   = RegInit(0.U(maxSplitNum.W))
   val unWriteStores  = RegInit(0.U(maxSplitNum.W))
   val curPtr = RegInit(0.U(log2Ceil(maxSplitNum).W))
@@ -201,7 +201,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   val globalMemBackTypeMM = RegInit(false.B)
 
   val hasException = io.splitStoreResp.bits.vecActive && !io.splitStoreResp.bits.need_rep &&
-    ExceptionNO.selectByFu(io.splitStoreResp.bits.uop.exceptionVec, StaCfg).asUInt.orR || TriggerAction.isDmode(io.splitStoreResp.bits.uop.trigger)
+    io.splitStoreResp.bits.uop.exceptionVec.selectByFu(StaCfg).orR || TriggerAction.isDmode(io.splitStoreResp.bits.uop.trigger)
   val isUncache = (io.splitStoreResp.bits.mmio || io.splitStoreResp.bits.nc) && !io.splitStoreResp.bits.need_rep
 
   io.sqControl.toStoreQueue.crossPageWithHit := io.sqControl.toStoreMisalignBuffer.sqPtr === req.uop.sqIdx && isCrossPage
@@ -544,17 +544,17 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
     when (isUncache) {
       unWriteStores := 0.U
       unSentStores := 0.U
-      exceptionVec := ExceptionNO.selectByFu(0.U.asTypeOf(exceptionVec.cloneType), StaCfg)
+      exceptionVec.init
       // delegate to software
       exceptionVec(storeAddrMisaligned) := true.B
     } .elsewhen (hasException) {
       unWriteStores := 0.U
       unSentStores := 0.U
-      StaCfg.exceptionOut.map(no => exceptionVec(no) := exceptionVec(no) || resp.uop.exceptionVec(no))
+      exceptionVec := exceptionVec | resp.uop.exceptionVec.selectByFu(StaCfg)
     } .elsewhen (!io.splitStoreResp.bits.need_rep) {
       unSentStores := unSentStores & (~UIntToOH(curPtr)).asUInt
       curPtr := curPtr + 1.U
-      exceptionVec := 0.U.asTypeOf(ExceptionVec())
+      exceptionVec.init
     }
   }
 
@@ -584,10 +584,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   writeBack.toRob.valid := req_valid && (bufferState === s_wb) && !req.isvec
   writeBack.pdest := req.uop.pdest
   writeBack.toRob.bits.robIdx := req.uop.robIdx
-  writeBack.toRob.bits.exceptionVec.foreach(x => {
-    x := 0.U.asTypeOf(x)
-    StaCfg.exceptionOut.map(no => x(no) := (globalUncache || globalException) && exceptionVec(no))
-  })
+  writeBack.toRob.bits.exceptionVec extendFrom (ExceptSparseVec.fill(StaCfg.exceptionOut, globalUncache || globalException) | exceptionVec)
   writeBack.toRob.bits.lqIdx.foreach(_ := req.uop.lqIdx)
   writeBack.toRob.bits.sqIdx.foreach(_ := req.uop.sqIdx)
   writeBack.toRob.bits.trigger.foreach(_ := req.uop.trigger)
@@ -613,7 +610,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
       wb.bits.flushState        := DontCare
       wb.bits.trigger           := TriggerAction.None
       wb.bits.mmio              := globalMMIO
-      wb.bits.exceptionVec      := ExceptionNO.selectByFu(exceptionVec, VstuCfg)
+      wb.bits.exceptionVec      := exceptionVec
       wb.bits.hasException      := globalException
       wb.bits.elemIdx           := req.elemIdx
       wb.bits.alignedType       := req.alignedType
