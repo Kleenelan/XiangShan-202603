@@ -164,11 +164,11 @@ package object xiangshan {
     // def isException(level: UInt) = level(1) && level(0)
   }
 
-  object ExceptionVec {
-    val ExceptionVecSize = 24
-    def apply() = Vec(ExceptionVecSize, Bool())
-    def apply(init: Bool) = VecInit(Seq.fill(ExceptionVecSize)(init))
-  }
+  // object ExceptionVec {
+  //   val ExceptionVecSize = 24
+  //   def apply() = Vec(ExceptionVecSize, Bool())
+  //   def apply(init: Bool) = VecInit(Seq.fill(ExceptionVecSize)(init))
+  // }
 
   trait SparseVecHelper[T <: Data] { this: SparseVec[T] =>
     val length: Int
@@ -246,7 +246,7 @@ package object xiangshan {
     def apply(idx: Int): Bool = findOrElse(idx, false.B)
 
     // initialize all existing bits to false
-    def init: Unit = { this.foreach(_ := false.B) }
+    def zeroInit(): Unit = { this.foreach(_ := false.B) }
 
     /**
      * Map all existing bits with function [[f]]
@@ -1218,18 +1218,7 @@ package object xiangshan {
       instrGuestPageFault,
       virtualInstr, // new
     )
-    def exceptionGenSet(params: BackendParams) = (params.exceptionOut ++ ExceptionNO.decodeSet).distinct.sorted
-
-    def partialSelect(vec: Vec[Bool], select: Seq[Int], unSelect: Seq[Int] = Seq.empty): Vec[Bool] = {
-      val new_vec = Wire(ExceptionVec())
-      new_vec.foreach(_ := false.B)
-      select.diff(unSelect).foreach(i => new_vec(i) := vec(i))
-      new_vec
-    }
-    // def selectFrontend(vec: Vec[Bool]): Vec[Bool] = partialSelect(vec, frontendSet)
-    // def selectByFu(vec:Vec[Bool], fuConfig: FuConfig): Vec[Bool] = partialSelect(vec, fuConfig.exceptionOut)
-    // def selectByFuAndUnselect(vec:Vec[Bool], fuConfig: FuConfig, unSelect: Seq[Int]): Vec[Bool] =
-    //   partialSelect(vec, fuConfig.exceptionOut, unSelect)
+    def exceptionGenSet(params: BackendParams) = (params.exceptionOut ++ decodeSet).distinct.sorted
   }
 
   object TopDownCounters extends Enumeration {

@@ -989,7 +989,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
     val writeBack = Wire(new NewExuOutput(staParams.head))
     writeBack.toRob.valid                        := (uncacheState === UncacheState.writeback) || (cboState === CboState.writeback)
     writeBack.toRob.bits.robIdx := dataEntries.head.uop.robIdx
-    writeBack.toRob.bits.exceptionVec.init
+    writeBack.toRob.bits.exceptionVec.zeroInit()
     writeBack.toRob.bits.exceptionVec(hardwareError) := hasHardwareError
     writeBack.toRob.bits.exceptionVec(storeAccessFault) := hasAccessFault // override
     writeBack.toRob.bits.trigger.foreach(_ := DontCare)

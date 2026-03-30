@@ -544,7 +544,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
     when (isUncache) {
       unWriteStores := 0.U
       unSentStores := 0.U
-      exceptionVec.init
+      exceptionVec.zeroInit()
       // delegate to software
       exceptionVec(storeAddrMisaligned) := true.B
     } .elsewhen (hasException) {
@@ -554,7 +554,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
     } .elsewhen (!io.splitStoreResp.bits.need_rep) {
       unSentStores := unSentStores & (~UIntToOH(curPtr)).asUInt
       curPtr := curPtr + 1.U
-      exceptionVec.init
+      exceptionVec.zeroInit()
     }
   }
 
