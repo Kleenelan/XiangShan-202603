@@ -322,6 +322,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
   io.meta.scPred        := RegEnable(s2_scPred, s2_fire)
   io.meta.tagePred      := RegEnable(s2_providerTakenMask, s2_fire)
+  io.meta.tageCtr       := RegEnable(VecInit(s2_providerCtr.map(_.value)), s2_fire)
   io.meta.tagePredValid := RegEnable(s2_providerValid, s2_fire)
   io.meta.useScPred     := RegEnable(s2_useScPred, s2_fire)
   io.meta.sumAboveThres := RegEnable(s2_sumAboveThres, s2_fire)
@@ -341,7 +342,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   /*
    *  train pipeline stage 0
    */
-  private val t0_fire = io.stageCtrl.t0_fire
+  private val t0_fire = io.stageCtrl.t0_fire && io.enable
 
   /*
    *  train pipeline stage 1
@@ -805,7 +806,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
 
     trace.bits.providerValid := t1_meta.tagePredValid(predWayIdx)
     trace.bits.providerTaken := t1_meta.tagePred(predWayIdx)
-    trace.bits.providerCtr   := t1_meta.tagePred(predWayIdx)
+    trace.bits.providerCtr   := t1_meta.tageCtr(predWayIdx)
 
     trace.bits.pathResp   := VecInit(t1_oldPathEntries.map(v => v(predWayIdx).asUInt))
     trace.bits.globalResp := VecInit(t1_oldGlobalEntries.map(v => v(predWayIdx).asUInt))
