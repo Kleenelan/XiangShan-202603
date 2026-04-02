@@ -27,7 +27,8 @@ import xiangshan.frontend.bpu.SaturateCounterInit
 import xiangshan.frontend.bpu.TageTableInfo
 import xiangshan.frontend.bpu.WriteReqBundle
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
-
+import xiangshan.frontend.bpu.SignedSaturateCounter
+import xiangshan.frontend.bpu.SignedSaturateCounterFactory
 object TakenCounter extends SaturateCounterFactory {
   def width(implicit p: Parameters): Int =
     p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.TakenCtrWidth
@@ -50,7 +51,10 @@ object UseAltOnNaCounter extends SaturateCounterFactory {
   def width(implicit p: Parameters): Int =
     p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.UseAltOnNaWidth
 }
-
+object MissCounter extends SignedSaturateCounterFactory {
+  def width(implicit p: Parameters): Int =
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.MissWidth
+}
 class TageEntry(implicit p: Parameters) extends TageBundle {
   val valid:    Bool            = Bool()
   val tag:      UInt            = UInt(TagWidth.W)

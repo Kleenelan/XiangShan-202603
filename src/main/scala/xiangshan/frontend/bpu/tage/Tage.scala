@@ -52,6 +52,8 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   // use the alternate prediction when counter is positive
   private val useAltOnNaVec = RegInit(VecInit.fill(NumUseAltOnNa)(UseAltOnNaCounter.Zero))
 
+//TODO: INIT to -64
+  private val counterMiss11 = RegInit(MissCounter.Zero)
   /* *** reset *** */
   private val resetDone = RegInit(false.B)
   when(tables.map(_.io.resetDone).reduce(_ && _)) {
@@ -312,6 +314,11 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     getUseAltOnNaIdx(cfiPc)
   })
 
+  private val t2_MissCtrUpdate = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_MissCtrUpdateIncVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_MissCtrUpdateDecVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_allocLFSR   = random.LFSR(width = 15)(4, 0)
+
   private val t2_trainInfoVec = t2_branches.zipWithIndex.map { case (branch, i) =>
     val isCond        = branch.valid && branch.bits.attribute.isConditional
     val mbtbHit       = t2_mbtbHitMask(i)
@@ -389,8 +396,13 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val altNewTakenCtr      = alt.takenCtr.getUpdate(actualTaken)
 
     val incProviderUsefulCtr = hasProvider && providerPred === actualTaken && providerPred =/= altOrBasePred
-    val providerNewUsefulCtr = provider.usefulCtr.getIncrease(en = incProviderUsefulCtr)
+    //Protecting recently useful allocatedentries when useful
+    val providerNewUsefulCtr = Mux(provider.usefulCtr.value===0.U,provider.usefulCtr.getIncrease(2.U,incProviderUsefulCtr),provider.usefulCtr.getIncrease(en = incProviderUsefulCtr))
 
+    //protect alloc
+    t2_MissCtrUpdate(i) := (finalPred =/= actualTaken || t2_allocLFSR<4.U) && isCond && mbtbHit
+    t2_MissCtrUpdateIncVec(i) := finalPred =/= actualTaken && isCond && mbtbHit
+    t2_MissCtrUpdateDecVec(i) := finalPred === actualTaken && isCond && mbtbHit
     // allocate when mispredict, but except when:
     // 1. already on the highest table
     // 2. providerPred is not used, providerPred is right and provider is weak
@@ -556,11 +568,20 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     table.io.resetUseful := t2_fire && usefulResetCtr.isSaturatePositive
   }
 
+  // smart u reset
   when(t2_fire) {
+    val dec = counterMiss11.value > 0.S
     when(usefulResetCtr.isSaturatePositive) {
       usefulResetCtr.resetZero()
-    }.elsewhen(t2_needAllocate && !t2_canAllocate) {
-      usefulResetCtr.selfIncrease()
+    }.elsewhen(t2_needAllocate && t2_canAllocate){
+      usefulResetCtr.getDecrease(((t2_needAllocate && t2_canAllocate).asUInt +& dec.asUInt)<<1.U)
+    }
+    .elsewhen(t2_needAllocate && !t2_canAllocate) {
+      when(dec){
+        usefulResetCtr.selfDecrease()
+      }.otherwise{
+        usefulResetCtr.selfIncrease()
+      }
     }
   }
 
@@ -588,6 +609,22 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     }
   }
 
+
+  //Protecting recently useful allocatedentries when useful
+  private val t2_missCtrUpdateEn = t2_MissCtrUpdate.reduce(_||_)
+  private val t2_missCtrInc = PopCount(t2_MissCtrUpdate.asUInt & t2_MissCtrUpdateIncVec.asUInt)
+  private val t2_missCtrDec = PopCount(t2_MissCtrUpdate.asUInt & t2_MissCtrUpdateDecVec.asUInt)
+
+  val ctrMissIncEn = PopCount(t2_missCtrInc) > PopCount(t2_missCtrDec)
+  when(t2_missCtrUpdateEn){
+    when(ctrMissIncEn){
+      counterMiss11.getIncrease(PopCount(t2_missCtrInc)-PopCount(t2_missCtrDec),ctrMissIncEn)
+    }.otherwise{
+      counterMiss11.getDecrease(PopCount(t2_missCtrDec)-PopCount(t2_missCtrInc),true.B)
+    }
+  }
+    //   t2_MissCtrUpdate(i) := (finalPred =/= actualTaken || t2_allocLFSR<4.U) && isCond && mbtbHit
+    // t2_MissCtrUpdateIncVec(i) := finalPred =/= actualTaken
   /* --------------------------------------------------------------------------------------------------------------
      TAGE Trace
      -------------------------------------------------------------------------------------------------------------- */

@@ -40,6 +40,7 @@ case class TageParameters(
     WriteBufferSize:     Int = 4,
     UsefulResetCtrWidth: Int = 8,
     UseAltOnNaWidth:     Int = 7,
+    MissWidth:     Int = 8,
     NumUseAltOnNa:       Int = 128,
     EnableTageTrace:     Boolean = false
 ) {}
