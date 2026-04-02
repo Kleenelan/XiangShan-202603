@@ -485,10 +485,20 @@ class KunminghuV2Config(n: Int = 1) extends Config(
 )
 
 class KunminghuV2MinimalConfig(n: Int = 1) extends Config(
-  L2CacheConfig("128KB", inclusive = true, banks = 1, tp = false)
+  (L2CacheConfig("128KB", inclusive = true, banks = 1, tp = false)
     ++ WithNKBL1D(32, ways = 4)
     ++ new MinimalConfig(n)
-    ++ new WithCHI
+    ++ new WithCHI).alter((site, here, up) => {
+    case SoCParamsKey => up(SoCParamsKey).copy(
+      OpenLLCParamsOpt = up(SoCParamsKey).OpenLLCParamsOpt.map(_.copy(
+        sets = 512,
+        banks = 1,
+        fullAddressBits = up(SoCParamsKey).PAddrBits
+      )),
+      L3NBanks = 1,
+      UseXSNoCDiffTop = site(DebugOptionsKey).FPGAPlatform
+    )
+  })
 )
 
 class XSNoCTopConfig(n: Int = 1) extends Config(
