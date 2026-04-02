@@ -27,7 +27,8 @@ import xiangshan.frontend.bpu.SaturateCounterInit
 import xiangshan.frontend.bpu.TageTableInfo
 import xiangshan.frontend.bpu.WriteReqBundle
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
-
+import xiangshan.frontend.bpu.SignedSaturateCounter
+import xiangshan.frontend.bpu.SignedSaturateCounterFactory
 object TakenCounter extends SaturateCounterFactory {
   def width(implicit p: Parameters): Int =
     p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.TakenCtrWidth
@@ -49,6 +50,11 @@ object UsefulResetCounter extends SaturateCounterFactory {
 object UseAltOnNaCounter extends SaturateCounterFactory {
   def width(implicit p: Parameters): Int =
     p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.UseAltOnNaWidth
+}
+
+object FilterCounter extends SignedSaturateCounterFactory {
+  def width(implicit p: Parameters): Int =
+    p(XSCoreParamsKey).frontendParameters.bpuParameters.tageParameters.FilterWidth
 }
 
 class TageEntry(implicit p: Parameters) extends TageBundle {

@@ -52,6 +52,10 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   // use the alternate prediction when counter is positive
   private val useAltOnNaVec = RegInit(VecInit.fill(NumUseAltOnNa)(UseAltOnNaCounter.Zero))
 
+  // filter allocation when mispred is high
+  private val counter50   = RegInit(VecInit.fill(NumTables/4)(FilterCounter.Zero))
+  private val counter1631 = RegInit(VecInit.fill(NumTables/4)(FilterCounter.Zero))
+
   /* *** reset *** */
   private val resetDone = RegInit(false.B)
   when(tables.map(_.io.resetDone).reduce(_ && _)) {
@@ -311,6 +315,20 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val cfiPc = getCfiPcFromPosition(t2_startPc, branch.bits.cfiPosition)
     getUseAltOnNaIdx(cfiPc)
   })
+  private val t2_filter50UpdateVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_filterUpdateIncVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_filter50UpdateTableIdVec = Wire(Vec(ResolveEntryBranchNumber,UInt(log2Ceil(NumTables).W)))
+  private val t2_filter1631UpdateVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_filter1631UpdateTableIdVec = Wire(Vec(ResolveEntryBranchNumber,UInt(log2Ceil(NumTables).W)))
+  private val debug_t2AllocFilteredVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val debug_t2AllocPassFilterVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val debug_t2AllocGate50HitVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val debug_t2AllocGate1631HitVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val debug_t2AllocGateBothHitVec = Wire(Vec(ResolveEntryBranchNumber, Bool()))
+  private val t2_allocLFSR   = random.LFSR(width = 15)(4, 0)
+
+  private val t2_alloc50Gate = (t2_allocLFSR(2,0) === 0.U)
+  private val t2_alloc1631Gate = (t2_allocLFSR(0,0) === 0.U)
 
   private val t2_trainInfoVec = t2_branches.zipWithIndex.map { case (branch, i) =>
     val isCond        = branch.valid && branch.bits.attribute.isConditional
@@ -391,12 +409,31 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     val incProviderUsefulCtr = hasProvider && providerPred === actualTaken && providerPred =/= altOrBasePred
     val providerNewUsefulCtr = provider.usefulCtr.getIncrease(en = incProviderUsefulCtr)
 
+    t2_filter50UpdateVec(i) := hasProvider && provider.takenCtr.isWeak
+    t2_filter50UpdateTableIdVec(i) := OHToUInt(providerTableOH)
+    t2_filterUpdateIncVec(i) := providerPred === actualTaken
+    t2_filter1631UpdateVec(i) := hasProvider && provider.takenCtr.isWeak && 
+            (providerPred =/= actualTaken || t2_allocLFSR>1.U)
+    t2_filter1631UpdateTableIdVec(i) := OHToUInt(providerTableOH)
     // allocate when mispredict, but except when:
     // 1. already on the highest table
     // 2. providerPred is not used, providerPred is right and provider is weak
-    val needAllocate = branch.bits.mispredict && (finalPred =/= actualTaken) &&
+    // 3. not be filtered
+    val filterIdx = (t2_filter1631UpdateTableIdVec(i) >>2.U)
+    val gate50Hit = counter50(filterIdx).isNegative && t2_alloc50Gate
+    val gate1631Hit = counter1631(filterIdx).isNegative && t2_alloc1631Gate
+    val needGateAlloc = gate50Hit || gate1631Hit
+    val allocNeedRaw = branch.bits.mispredict && (finalPred =/= actualTaken) &&
       !(hasProvider && providerTableOH(NumTables - 1)) &&
       !(hasProvider && !useProvider && providerPred === actualTaken && provider.takenCtr.isWeak)
+    val needAllocate = (~needGateAlloc) && allocNeedRaw
+    val debug_t2AllocPerfValid = isCond && mbtbHit
+
+    debug_t2AllocFilteredVec(i) := debug_t2AllocPerfValid && allocNeedRaw && needGateAlloc
+    debug_t2AllocPassFilterVec(i) := debug_t2AllocPerfValid && allocNeedRaw && !needGateAlloc
+    debug_t2AllocGate50HitVec(i) := debug_t2AllocPerfValid && allocNeedRaw && gate50Hit
+    debug_t2AllocGate1631HitVec(i) := debug_t2AllocPerfValid && allocNeedRaw && gate1631Hit
+    debug_t2AllocGateBothHitVec(i) := debug_t2AllocPerfValid && allocNeedRaw && gate50Hit && gate1631Hit
 
     val notNeedUpdate = hasProvider && provider.takenCtr.shouldHold(actualTaken) &&
       provider.usefulCtr.isSaturatePositive && incProviderUsefulCtr &&
@@ -587,7 +624,41 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
       }
     }
   }
-
+  
+  //filter update
+  (counter50 zip counter1631).zipWithIndex.map{ case((ctr50,ctr1631),i)=>
+    val ctr50Inc = (t2_filter50UpdateVec zip t2_filter50UpdateTableIdVec zip t2_filterUpdateIncVec).map{case((valid,id),inc)=>
+      valid && ((id>>2.U)===i.U) && inc
+    }
+    val ctr50Dec = (t2_filter50UpdateVec zip t2_filter50UpdateTableIdVec zip t2_filterUpdateIncVec).map{case((valid,id),inc)=>
+      valid && ((id>>2.U)===i.U) && (~inc)
+    }
+    val ctr1631Inc = (t2_filter1631UpdateVec zip t2_filter1631UpdateTableIdVec zip t2_filterUpdateIncVec).map{case((valid,id),inc)=>
+      valid && ((id>>2.U)===i.U) && inc
+    }
+    val ctr1631Dec = (t2_filter1631UpdateVec zip t2_filter1631UpdateTableIdVec zip t2_filterUpdateIncVec).map{case((valid,id),inc)=>
+      valid && ((id>>2.U)===i.U) && (~inc)
+    }
+    val ctr50UpdateEn = ctr50Inc.reduce(_||_) || ctr50Dec.reduce(_||_)
+    val ctr50IncEn = PopCount(ctr50Inc) > PopCount(ctr50Dec)
+    when(ctr50UpdateEn){
+      when(ctr50IncEn){
+        ctr50.getIncrease(PopCount(ctr50Inc)-PopCount(ctr50Dec),ctr50IncEn)
+      }.otherwise{
+        ctr50.getDecrease(PopCount(ctr50Dec)-PopCount(ctr50Inc),true.B)
+      }
+    }
+    // may inc multi when LFSR hit
+    val ctr1631UpdateEn = ctr1631Inc.reduce(_||_) || ctr1631Dec.reduce(_||_)
+    val ctr1631IncEn = PopCount(ctr1631Inc) > PopCount(ctr1631Dec)
+    when(ctr1631UpdateEn){
+      when(ctr1631IncEn){
+        ctr1631.getIncrease(PopCount(ctr1631Inc)-PopCount(ctr1631Dec),ctr1631IncEn)
+      }.otherwise{
+        ctr1631.getDecrease(PopCount(ctr1631Dec)-PopCount(ctr1631Inc),true.B)
+      }
+    }
+  }
   /* --------------------------------------------------------------------------------------------------------------
      TAGE Trace
      -------------------------------------------------------------------------------------------------------------- */
@@ -665,6 +736,11 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   XSPerfAccumulate("allocate_needed", t2_fire && t2_needAllocate)
   XSPerfAccumulate("allocate_success", t2_fire && t2_allocate)
   XSPerfAccumulate("allocate_failure", t2_fire && t2_needAllocate && !t2_canAllocate)
+  XSPerfAccumulate("debug_t2AllocFiltered", Mux(t2_fire, PopCount(debug_t2AllocFilteredVec), 0.U))
+  XSPerfAccumulate("debug_t2AllocPassFilter", Mux(t2_fire, PopCount(debug_t2AllocPassFilterVec), 0.U))
+  XSPerfAccumulate("debug_t2AllocGate50", Mux(t2_fire, PopCount(debug_t2AllocGate50HitVec), 0.U))
+  XSPerfAccumulate("debug_t2AllocGate1631", Mux(t2_fire, PopCount(debug_t2AllocGate1631HitVec), 0.U))
+  XSPerfAccumulate("debug_t2AllocGateBoth", Mux(t2_fire, PopCount(debug_t2AllocGateBothHitVec), 0.U))
   for (i <- 0 until NumTables) {
     XSPerfAccumulate(s"table_${i}_allocate", t2_fire && t2_allocate && t2_allocateTableOH(i))
     XSPerfAccumulate(
