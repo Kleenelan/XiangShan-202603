@@ -222,8 +222,8 @@ class StoreUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.fullva := sink.bits.fullva
   io.tlbReq.bits.checkfullva := isVector || isScalar
   io.tlbReq.bits.cmd := Mux(isCboNoZero, TlbCmd.read, TlbCmd.write)
-  io.tlbReq.bits.hyperinst := LSUOpType.isHlv(uop.fuOpType)
-  io.tlbReq.bits.hlvx := LSUOpType.isHlvx(uop.fuOpType)
+  io.tlbReq.bits.hyperinst := LSUOpType.isHsv(uop.fuOpType)
+  io.tlbReq.bits.hlvx := false.B
   io.tlbReq.bits.isPrefetch := isHWPrefetch
   io.tlbReq.bits.size := sink.bits.size
   io.tlbReq.bits.kill := false.B
@@ -372,12 +372,12 @@ class StoreUnitS1(param: ExeUnitParams)(
   val isDebugMode = TriggerAction.isDmode(triggerAction)
   val isBreakPoint = TriggerAction.isExp(triggerAction)
   
-  val vecTriggerMask = Mux(
+  val vecVaddrOffset = Mux(
     isDebugMode || isBreakPoint,
     storeTrigger.io.toLoadStore.triggerVaddr - vecBaseVaddr,
     vaddr + genVFirstUnmask(mask).asUInt - vecBaseVaddr
   )
-  val vecVaddrOffset = Mux(
+  val vecTriggerMask = Mux(
     isDebugMode || isBreakPoint,
     storeTrigger.io.toLoadStore.triggerMask,
     0.U
@@ -429,7 +429,7 @@ class StoreUnitS1(param: ExeUnitParams)(
     * 
     * [NOTE]: the normal request is also the last request,
     */
-  val toSqAddrValid = fire && tlbHit && !isHWPrefetch
+  val toSqAddrValid = fire && !isHWPrefetch
   val toSqAddr = Wire(io.toSqAddr.bits.cloneType)
   def alignVWordAddr(addr: UInt) = {
     Cat(addr(addr.getWidth - 1, DCacheVWordOffset), 0.U(DCacheVWordOffset.W))
@@ -449,7 +449,7 @@ class StoreUnitS1(param: ExeUnitParams)(
   // Unalign info
   toSqAddr.isLastRequest := !isUnalignHead
   toSqAddr.cross4KPage := cross4KPage
-  toSqAddr.unalignWithin16Byte := cross16Byte
+  toSqAddr.unalignWithin16Byte := !align && !cross16Byte
   toSqAddr.isUnalign := !align
   // The following will be set in stage 2
   toSqAddr.nc := DontCare
@@ -680,7 +680,7 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.toSqAddrRe.hasException := fire && hasException
   io.toSqAddrRe.isLastRequest := !isUnalignHead
   io.toSqAddrRe.cross4KPage := cross4KPage
-  io.toSqAddrRe.unalignWithin16Byte := cross16Byte
+  io.toSqAddrRe.unalignWithin16Byte := !align && !cross16Byte
   io.toSqAddrRe.isUnalign := !align
   io.toSqAddrRe.wlineflag := DontCare
   io.toSqAddrRe.paddr := DontCare
