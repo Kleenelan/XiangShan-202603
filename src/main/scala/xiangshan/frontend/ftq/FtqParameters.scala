@@ -20,20 +20,23 @@ import chisel3.util._
 import xiangshan.frontend.HasFrontendParameters
 
 case class FtqParameters(
-    FtqSize:            Int = 64,
-    ResolveQueueSize:   Int = 16,
-    BpRunAheadDistance: Int = 8,
-    BpTrainStallLimit:  Int = 8,
-    CommitQueueSize:    Int = 64
+    FtqSize:                 Int = 64,
+    ResolveQueueSize:        Int = 16,
+    BpRunAheadDistance:      Int = 8,
+    BpTrainStallLimit:       Int = 8,
+    CommitQueueSize:         Int = 64,
+    DropResolveCounterWidth: Int = 8
 ) {
   // sanity check
   require(isPow2(FtqSize))
 }
 
 trait HasFtqParameters extends HasFrontendParameters {
-  def ftqParameters:      FtqParameters = frontendParameters.ftqParameters
-  def ResolveQueueSize:   Int           = ftqParameters.ResolveQueueSize
-  def BpRunAheadDistance: Int           = ftqParameters.BpRunAheadDistance
-  def BpTrainStallLimit:  Int           = ftqParameters.BpTrainStallLimit
-  def CommitQueueSize:    Int           = ftqParameters.CommitQueueSize
+  def ftqParameters:                   FtqParameters = frontendParameters.ftqParameters
+  def ResolveQueueSize:                Int           = ftqParameters.ResolveQueueSize
+  def BpRunAheadDistance:              Int           = ftqParameters.BpRunAheadDistance
+  def BpTrainStallLimit:               Int           = ftqParameters.BpTrainStallLimit
+  def CommitQueueSize:                 Int           = ftqParameters.CommitQueueSize
+  def DropResolveCounterWidth:         Int           = ftqParameters.DropResolveCounterWidth
+  def DropResolveCounterDecreaseValue: Int           = 1 << (DropResolveCounterWidth - 1)
 }
