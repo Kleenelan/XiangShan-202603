@@ -1011,6 +1011,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val sqStoutLatch = Wire(DecoupledIO(new NewExuOutput(staParams.head)))
   NewPipelineConnect(lsq.io.mmioStout, sqStoutLatch, sqStoutLatch.fire, false.B, Some("sqStout"))
+  when(!sqStoutLatch.valid) {
+    sqStoutLatch.bits.toRob.valid := false.B
+  }
   writebackSta.zipWithIndex.foreach { case (wb, i) =>
     if (i == 0) {
       val staDecoupledOut = Wire(DecoupledIO(new NewExuOutput(staParams(i))))
