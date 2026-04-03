@@ -786,7 +786,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
       val rdataPtrExt     = Input(Vec(EnsbufferWidth, new SqPtr))
       val deqPtrExt       = Input(Vec(EnsbufferWidth, new SqPtr))
       val validCnt        = Input(UInt(log2Ceil(StoreQueueSize + 1).W))
-      val fromUnalignQueue = Flipped(ValidIO(new Bundle {
+      val fromUnalignQueue = Flipped(DecoupledIO(new Bundle {
         val paddr         = UInt(PAddrBits.W)
         val sqIdx         = new SqPtr
       }))
@@ -1099,8 +1099,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
         writeSbufferPaddr(i) := paddrLow
         writeSbufferVaddr(i) := vaddrLow
         diffIsHighPart(i)    := dataEntries(i).paddr(3) && !unalignWithin16Byte //TODO: will be fix in thefuture
-      }
-      if(i == 1) {
+      } else if (i == 1) {
         writeSbufferData(i)  := Mux(headCross16B, outData(0), outData(i))
         writeSbufferMask(i)  := Mux(headCross16B, outMask(0) & (~unalignMask(0)).asUInt, outMask(i))
         writeSbufferPaddr(i) := Mux(headCrossPage,
@@ -1214,6 +1213,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
     }
 
     io.writeToSbuffer    <> dataQueue.io.toSbuffer
+    io.fromUnalignQueue.ready := headrdataPtr === io.fromUnalignQueue.bits.sqIdx && writeSbufferWire.head.fire
 
     /*============================================ deqPtr generate ===================================================*/
     /*
@@ -1319,7 +1319,7 @@ abstract class NewStoreQueueBase(implicit p: Parameters) extends LSQModule {
       val fromSQ = new Bundle {
         val addrReadyPtr = Input(new SqPtr)
       }
-      val toDeqModule = ValidIO(new Bundle {
+      val toDeqModule = DecoupledIO(new Bundle {
         val paddr        = UInt(PAddrBits.W)
         val sqIdx        = new SqPtr
       })
