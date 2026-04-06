@@ -436,7 +436,7 @@ class StoreUnitS1(param: ExeUnitParams)(
   }
   toSqAddr.paddr := Mux(isCbo, alignVWordAddr(paddr), paddr)
   toSqAddr.vaddr := Mux(isCbo, alignVWordAddr(vaddr), vaddr)
-  toSqAddr.tlbMiss := !feedBackHit
+  toSqAddr.tlbMiss := Mux(isVector, tlbMiss, !feedBackHit)
   toSqAddr.mask := mask
   toSqAddr.size := Mux(isCbo, MemorySize.Q.U, size)
   toSqAddr.wlineflag := isCbo
