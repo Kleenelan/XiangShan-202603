@@ -92,6 +92,8 @@ class EntrySramWriteReq(implicit p: Parameters, info: TageTableInfo) extends Wri
     with HasTageParameters {
   val setIdx:       UInt                    = UInt(SetIdxWidth.W)
   val entry:        TageEntry               = new TageEntry
+  val writeSram: Bool = Bool()
+  val writeUseful: Bool = Bool()
   val usefulCtr:    SaturateCounter         = UsefulCounter()
   override def tag: Option[UInt]            = Some(entry.tag)
   override def cnt: Option[SaturateCounter] = Some(entry.takenCtr)
@@ -101,6 +103,8 @@ class TableWriteReq(implicit p: Parameters, info: TageTableInfo) extends TageBun
   val setIdx:          UInt                 = UInt(SetIdxWidth.W)
   val bankMask:        UInt                 = UInt(NumBanks.W)
   val wayMask:         UInt                 = UInt(NumWays.W)
+  val writeSram: Vec[Bool]            = Vec(NumWays, Bool())
+  val writeUseful: Vec[Bool]            = Vec(NumWays, Bool())
   val actualTakenMask: Vec[Bool]            = Vec(NumWays, Bool())
   val entries:         Vec[TageEntry]       = Vec(NumWays, new TageEntry)
   val usefulCtrs:      Vec[SaturateCounter] = Vec(NumWays, UsefulCounter())
@@ -160,8 +164,9 @@ class TrainInfo(implicit p: Parameters) extends TageBundle {
   val altOldUsefulCtr: SaturateCounter = UsefulCounter()
 
   val needAllocate:       Bool = Bool()
-  val needUpdateProvider: Bool = Bool()
-  val needUpdateAlt:      Bool = Bool()
+  val needUpdateProviderCtr: Bool = Bool()
+  val needUpdateProviderUseful: Bool = Bool()
+  val needUpdateAltCtr:      Bool = Bool()
 
   val incUseAltOnNa: Bool = Bool()
   val decUseAltOnNa: Bool = Bool()

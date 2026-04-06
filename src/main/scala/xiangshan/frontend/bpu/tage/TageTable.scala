@@ -107,6 +107,8 @@ class TageTable(
       writePort.bits.setIdx    := writeReq.setIdx
       writePort.bits.entry     := writeReq.entries(wayIdx)
       writePort.bits.usefulCtr := writeReq.usefulCtrs(wayIdx)
+      writePort.bits.writeSram := writeReq.writeSram(wayIdx)
+      writePort.bits.writeUseful := writeReq.writeUseful(wayIdx)
     }
     buffer.io.takenMask.get := writeReq.actualTakenMask
   }
@@ -114,15 +116,15 @@ class TageTable(
   // write to sram from write buffer
   entrySram.zip(usefulCtrs).zip(entryWriteBuffers) foreach { case ((bank, ctrsPerBank), buffer) =>
     bank.zip(ctrsPerBank).zip(buffer.io.read).foreach { case ((way, ctrsPerWay), readPort) =>
-      val valid  = readPort.valid && !way.io.r.req.valid
+      val valid  = readPort.valid && !way.io.r.req.valid && readPort.bits.writeSram
       val setIdx = readPort.bits.setIdx
       val entry  = readPort.bits.entry
       way.io.w.apply(valid, entry, setIdx, 1.U(1.W))
       readPort.ready := way.io.w.req.ready && !way.io.r.req.valid
-
+      val writeUseful = readPort.fire && readPort.bits.writeUseful
       when(io.resetUseful) {
         ctrsPerWay.foreach(_.resetZero())
-      }.elsewhen(readPort.fire) {
+      }.elsewhen(writeUseful) {
         ctrsPerWay(setIdx) := readPort.bits.usefulCtr
       }
     }
